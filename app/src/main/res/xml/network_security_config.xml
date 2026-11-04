@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Transfers are plain HTTP to a peer on the local hotspot/LAN (IP address, no domain),
+     protected by a per-session random token. Cleartext must therefore be allowed. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

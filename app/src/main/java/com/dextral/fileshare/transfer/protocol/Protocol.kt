@@ -1,0 +1,57 @@
+package com.dextral.fileshare.transfer.protocol
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/**
+ * Wire protocol shared by the sending phone (server), the receiving phone (client)
+ * and the browser page (PC share). Everything is plain HTTP on the local network.
+ *
+ * Every request must carry the session token, either as the `t` query parameter
+ * or the [Protocol.TOKEN_HEADER] header. Requests without a valid token get 401.
+ *
+ *  GET  /                      -> browser page (PC share)
+ *  GET  /api/manifest          -> [Manifest] JSON
+ *  GET  /api/file/{id}         -> file bytes; honours `Range: bytes=a-b` (206) for resume
+ *  POST /api/ack/{id}          -> receiver confirms it saved+verified item {id}
+ *  POST /api/upload?name=...   -> raw request body is saved as a file (PC -> phone)
+ */
+object Protocol {
+    const val VERSION = 1
+    const val TOKEN_PARAM = "t"
+    const val TOKEN_HEADER = "X-FileShare-Token"
+    const val PATH_ROOT = "/"
+    const val PATH_MANIFEST = "/api/manifest"
+    const val PATH_FILE = "/api/file/"
+    const val PATH_ACK = "/api/ack/"
+    const val PATH_UPLOAD = "/api/upload"
+    const val DEFAULT_PORT = 8765
+
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+}
+
+@Serializable
+data class ManifestItem(
+    val id: String,
+    val name: String,
+    val size: Long,
+    val mime: String,
+    /** Lower-case hex SHA-256 of the whole file. */
+    val sha256: String,
+    /** Optional grouping, e.g. the app label for a set of split APKs. */
+    val group: String? = null,
+)
+
+@Serializable
+data class Manifest(
+    val version: Int = Protocol.VERSION,
+    val sender: String,
+    val items: List<ManifestItem>,
+    /** True when the sender accepts uploads (PC share mode). */
+    val acceptsUploads: Boolean = false,
+) {
+    val totalBytes: Long get() = items.sumOf { it.size }
+}

@@ -1,0 +1,442 @@
+package com.dextral.fileshare.transfer.session
+
+import android.content.Context
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import com.dextral.fileshare.transfer.client.IntegrityException
+import com.dextral.fileshare.transfer.client.TransferClient
+import com.dextral.fileshare.transfer.net.HotspotController
+import com.dextral.fileshare.transfer.net.HotspotInfo
+import com.dextral.fileshare.transfer.net.NetworkAddresses
+import com.dextral.fileshare.transfer.net.WifiJoiner
+import com.dextral.fileshare.transfer.protocol.Hashing
+import com.dextral.fileshare.transfer.protocol.Hashing.toHex
+import com.dextral.fileshare.transfer.protocol.Protocol
+import com.dextral.fileshare.transfer.protocol.QrPayload
+import com.dextral.fileshare.transfer.protocol.Tokens
+import com.dextral.fileshare.transfer.protocol.WifiSecurity
+import com.dextral.fileshare.transfer.server.ServedItem
+import com.dextral.fileshare.transfer.server.ServerListener
+import com.dextral.fileshare.transfer.server.ShareSource
+import com.dextral.fileshare.transfer.server.TransferServer
+import com.dextral.fileshare.transfer.server.UploadHandler
+import com.dextral.fileshare.transfer.service.TransferService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Owns the one active transfer session (send, receive, or PC share) and exposes it as [state].
+ * UI code only calls the public methods and renders [state]; it never touches sockets.
+ *
+ * Starting a session also starts [TransferService] (foreground) so the transfer survives the
+ * app being backgrounded. The service stops itself when the phase becomes terminal.
+ */
+class TransferSessionManager(
+    context: Context,
+    private val historySink: () -> HistorySink,
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val hotspot = HotspotController(appContext)
+    private val joiner = WifiJoiner(appContext)
+    private val store = ReceivedFileStore(appContext)
+
+    private val _state = MutableStateFlow(SessionState())
+    val state: StateFlow<SessionState> = _state.asStateFlow()
+
+    private var job: Job? = null
+    private var server: TransferServer? = null
+
+    /** Hot progress counters written from server/client threads, published by the ticker. */
+    private val liveBytes = ConcurrentHashMap<String, Long>()
+    private val historyLogged = ConcurrentHashMap.newKeySet<String>()
+
+    val deviceName: String by lazy {
+        val n = runCatching { Settings.Global.getString(appContext.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()
+        if (!n.isNullOrBlank()) n else "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+    }
+
+    init {
+        scope.launch(Dispatchers.IO) { runCatching { store.cleanStaleParts() } }
+    }
+
+    // ------------------------------------------------------------------ public API
+
+    /** Phone-to-phone send. Shows a QR for the receiver to scan. */
+    fun startSend(sources: List<ShareSource>) = startServing(SessionRole.SEND, sources)
+
+    /** Share with a PC browser (download from phone and upload to phone). */
+    fun startPcShare(sources: List<ShareSource>) = startServing(SessionRole.PC_SHARE, sources)
+
+    /** Receiver scanned a QR. Returns false (and does nothing) if it isn't a FileShare QR. */
+    fun startReceive(qrContent: String): Boolean {
+        val qr = QrPayload.decode(qrContent) ?: return false
+        if (_state.value.phase.isActive) return false
+        begin(SessionRole.RECEIVE)
+        job = scope.launch { runReceive(qr) }
+        return true
+    }
+
+    /**
+     * Ends the session. PC share ends as COMPLETED if anything moved (it never ends by itself);
+     * an unfinished send/receive ends as CANCELLED.
+     */
+    fun stop() {
+        val s = _state.value
+        if (!s.phase.isActive) return
+        val endPhase = if (s.role == SessionRole.PC_SHARE && s.completedCount > 0) SessionPhase.COMPLETED else SessionPhase.CANCELLED
+        job?.cancel()
+        teardown()
+        _state.update { it.copy(phase = endPhase, statusMessage = null) }
+    }
+
+    /** Clears a finished session so a new one can start. */
+    fun reset() {
+        if (_state.value.phase.isActive) return
+        _state.value = SessionState()
+    }
+
+    // ------------------------------------------------------------------ sending
+
+    private fun startServing(role: SessionRole, sources: List<ShareSource>) {
+        if (_state.value.phase.isActive) return
+        if (role == SessionRole.SEND && sources.isEmpty()) return
+        begin(role)
+        job = scope.launch { runServer(role, sources) }
+    }
+
+    private suspend fun runServer(role: SessionRole, sources: List<ShareSource>) {
+        try {
+            // 1. Hash everything (the receiver verifies against these).
+            val served = ArrayList<ServedItem>(sources.size)
+            _state.update { st ->
+                st.copy(items = sources.mapIndexed { i, s -> TransferItemState(itemId(i), s.name, s.size, s.mime) })
+            }
+            sources.forEachIndexed { i, src ->
+                status("Preparing ${i + 1} of ${sources.size}…")
+                val sha = withContext(Dispatchers.IO) { hashSource(src) }
+                served += ServedItem(itemId(i), src, sha)
+            }
+
+            // 2. Network: hotspot first for phone-to-phone; LAN first for PC (the PC is usually on the router).
+            val net = chooseNetwork(preferLan = role == SessionRole.PC_SHARE)
+
+            // 3. Server.
+            val token = if (role == SessionRole.PC_SHARE) Tokens.generate(10) else Tokens.generate(24)
+            val srv = TransferServer(
+                token = token,
+                senderName = deviceName,
+                items = served,
+                listener = serverListener(role),
+                uploadHandler = if (role == SessionRole.PC_SHARE) uploadHandler() else null,
+                webPage = { webPageBytes },
+            )
+            withContext(Dispatchers.IO) { srv.start() }
+            server = srv
+
+            val qr = QrPayload(
+                ssid = net.info?.ssid,
+                password = net.info?.password,
+                security = net.info?.security ?: WifiSecurity.NONE,
+                hosts = net.hosts,
+                port = srv.port,
+                token = token,
+                senderName = deviceName,
+            )
+            val pcUrl = "http://${net.hosts.first()}:${srv.port}/?${Protocol.TOKEN_PARAM}=$token"
+            _state.update {
+                it.copy(
+                    phase = SessionPhase.WAITING_FOR_PEER,
+                    qrContent = if (role == SessionRole.PC_SHARE) pcUrl else qr.encode(),
+                    pcUrl = pcUrl,
+                    networkName = net.info?.ssid ?: net.lanName,
+                    networkPassword = net.info?.password,
+                    usingHotspot = net.info != null,
+                    statusMessage = net.note,
+                )
+            }
+            tickProgressWhileActive()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            fail(e.message ?: "Couldn't start sharing")
+        }
+    }
+
+    private class NetChoice(val info: HotspotInfo?, val hosts: List<String>, val lanName: String?, val note: String?)
+
+    private suspend fun chooseNetwork(preferLan: Boolean): NetChoice {
+        fun lan(note: String?): NetChoice? {
+            if (!hotspot.isOnWifi()) return null
+            val hosts = NetworkAddresses.rankLanCandidates(NetworkAddresses.listIpv4(), hotspot.stationAddress())
+            if (hosts.isEmpty()) return null
+            return NetChoice(null, hosts, currentWifiName(), note)
+        }
+        if (preferLan) lan("Open the address below on a computer connected to the same Wi-Fi.")?.let { return it }
+
+        status("Starting hotspot…")
+        val hotspotError: String = try {
+            val info = hotspot.start()
+            val hosts = hotspot.awaitHotspotAddresses()
+            if (hosts.isNotEmpty()) return NetChoice(info, hosts, null, null)
+            hotspot.stop()
+            "Hotspot started but has no address"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.message ?: "Hotspot unavailable"
+        }
+        lan("$hotspotError. Using your Wi-Fi instead — the other device must join the same Wi-Fi.")?.let { return it }
+        throw IllegalStateException("$hotspotError. Connect to a Wi-Fi network and try again.")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentWifiName(): String? = runCatching {
+        val wm = appContext.getSystemService(android.net.wifi.WifiManager::class.java)
+        wm.connectionInfo?.ssid?.removeSurrounding("\"")?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+    }.getOrNull()
+
+    private fun serverListener(role: SessionRole) = object : ServerListener {
+        override fun onManifestRequested(remote: String) {
+            _state.update {
+                if (it.phase == SessionPhase.WAITING_FOR_PEER) it.copy(phase = SessionPhase.TRANSFERRING, peerName = remote, statusMessage = null)
+                else it
+            }
+        }
+
+        override fun onBytesServed(id: String, position: Long, size: Long) {
+            liveBytes.merge(id, position) { a, b -> maxOf(a, b) }
+            if (_state.value.phase == SessionPhase.WAITING_FOR_PEER) {
+                _state.update { it.copy(phase = SessionPhase.TRANSFERRING) }
+            }
+        }
+
+        override fun onItemServedFully(id: String) {
+            // Browsers can't ack, so for PC share "fully served" counts as delivered.
+            if (role == SessionRole.PC_SHARE) markSent(id, channel = "pc")
+        }
+
+        override fun onAck(id: String, remote: String) {
+            markSent(id, channel = "phone")
+            val s = _state.value
+            if (role == SessionRole.SEND && s.items.all { it.status == ItemStatus.DONE }) {
+                scope.launch {
+                    delay(1_500) // let the last ack response flush before the hotspot goes away
+                    finish(SessionPhase.COMPLETED)
+                }
+            }
+        }
+
+        override fun onUploadProgress(uploadId: Int, name: String, bytes: Long, total: Long) {
+            val id = "up-$uploadId"
+            if (_state.value.items.none { it.id == id }) {
+                _state.update {
+                    it.copy(
+                        phase = SessionPhase.TRANSFERRING,
+                        items = it.items + TransferItemState(id, name, total, "application/octet-stream", status = ItemStatus.ACTIVE, incoming = true),
+                    )
+                }
+            }
+            liveBytes[id] = bytes
+        }
+
+        override fun onUploadFinished(uploadId: Int, name: String, total: Long, savedAs: String?, error: Throwable?) {
+            val id = "up-$uploadId"
+            liveBytes.remove(id)
+            _state.update { st ->
+                val exists = st.items.any { it.id == id }
+                val base = if (exists) st.items else st.items + TransferItemState(id, name, total, "application/octet-stream", incoming = true)
+                st.copy(items = base.map {
+                    if (it.id != id) it
+                    else if (error == null) it.copy(status = ItemStatus.DONE, bytesDone = total, savedUri = savedAs)
+                    else it.copy(status = ItemStatus.FAILED, error = error.message)
+                })
+            }
+            logHistory(
+                HistoryRecord(TransferDirection.RECEIVED, name, total, mimeFor(name), savedAs, _state.value.peerName, "pc", error == null),
+                key = id,
+            )
+        }
+    }
+
+    private fun uploadHandler() = UploadHandler { name, _, mime, body, onProgress ->
+        store.save(name, mime, null, body, onProgress).toString()
+    }
+
+    private fun markSent(id: String, channel: String) {
+        var done: TransferItemState? = null
+        _state.update { st ->
+            st.copy(items = st.items.map {
+                if (it.id == id && it.status != ItemStatus.DONE) it.copy(status = ItemStatus.DONE, bytesDone = it.size).also { d -> done = d } else it
+            })
+        }
+        done?.let {
+            logHistory(HistoryRecord(TransferDirection.SENT, it.name, it.size, it.mime, null, _state.value.peerName, channel, true), key = id)
+        }
+    }
+
+    private fun hashSource(src: ShareSource): String {
+        val md = Hashing.newDigest()
+        src.open(0).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().toHex()
+    }
+
+    // ------------------------------------------------------------------ receiving
+
+    private suspend fun runReceive(qr: QrPayload) {
+        try {
+            val network = if (qr.needsWifiJoin) {
+                _state.update { it.copy(phase = SessionPhase.CONNECTING, statusMessage = "Joining ${qr.ssid}…", networkName = qr.ssid) }
+                joiner.join(qr)
+            } else {
+                _state.update { it.copy(phase = SessionPhase.CONNECTING, statusMessage = "Connecting to ${qr.senderName.ifEmpty { "sender" }}…") }
+                null
+            }
+            status("Connecting to ${qr.senderName.ifEmpty { "sender" }}…")
+            val opener: (java.net.URL) -> HttpURLConnection = if (network != null) {
+                { url -> network.openConnection(url) as HttpURLConnection }
+            } else {
+                { url -> url.openConnection() as HttpURLConnection }
+            }
+            val (client, manifest) = TransferClient.connectFirst(qr.baseUrls(), qr.token, opener)
+            val peer = manifest.sender.ifEmpty { qr.senderName }
+            _state.update { st ->
+                st.copy(
+                    phase = SessionPhase.TRANSFERRING,
+                    peerName = peer,
+                    statusMessage = null,
+                    items = manifest.items.map { TransferItemState(it.id, it.name, it.size, it.mime, incoming = true) },
+                )
+            }
+            scope.launch { tickProgressWhileActive() }
+
+            val partDir = store.partDir(qr.token.hashCode().toUInt().toString(16))
+            for (item in manifest.items) {
+                setItem(item.id) { it.copy(status = ItemStatus.ACTIVE) }
+                val part = java.io.File(partDir, "${item.id}.part")
+                try {
+                    client.download(item, part) { liveBytes[item.id] = it }
+                    val uri = withContext(Dispatchers.IO) { store.saveVerified(part, item.name, item.mime, item.group) }
+                    part.delete()
+                    liveBytes.remove(item.id)
+                    setItem(item.id) { it.copy(status = ItemStatus.DONE, bytesDone = item.size, savedUri = uri.toString()) }
+                    runCatching { client.ack(item.id) }
+                    logHistory(HistoryRecord(TransferDirection.RECEIVED, item.name, item.size, item.mime, uri.toString(), peer, "phone", true), item.id)
+                } catch (e: IntegrityException) {
+                    part.delete()
+                    liveBytes.remove(item.id)
+                    setItem(item.id) { it.copy(status = ItemStatus.FAILED, error = "File was corrupted in transit") }
+                    logHistory(HistoryRecord(TransferDirection.RECEIVED, item.name, item.size, item.mime, null, peer, "phone", false), item.id)
+                }
+            }
+            partDir.delete()
+            val s = _state.value
+            finish(if (s.completedCount == 0 && s.items.isNotEmpty()) SessionPhase.FAILED else SessionPhase.COMPLETED,
+                error = if (s.failedCount > 0) "${s.failedCount} file(s) failed verification" else null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "receive failed", e)
+            fail(e.message ?: "Transfer failed")
+        }
+    }
+
+    // ------------------------------------------------------------------ plumbing
+
+    private fun begin(role: SessionRole) {
+        liveBytes.clear()
+        historyLogged.clear()
+        _state.value = SessionState(role = role, phase = SessionPhase.PREPARING, startedAtMs = System.currentTimeMillis())
+        TransferService.start(appContext)
+    }
+
+    /** Publishes [liveBytes] into [state] a few times a second and computes speed. */
+    private suspend fun tickProgressWhileActive() {
+        var lastBytes = _state.value.doneBytes
+        var lastTime = System.currentTimeMillis()
+        var speed = 0.0
+        while (scope.isActive && _state.value.phase.isActive) {
+            delay(TICK_MS)
+            if (liveBytes.isNotEmpty()) {
+                _state.update { st ->
+                    st.copy(items = st.items.map { item ->
+                        val live = liveBytes[item.id]
+                        if (live != null && item.status != ItemStatus.DONE && item.status != ItemStatus.FAILED) {
+                            item.copy(bytesDone = live, status = ItemStatus.ACTIVE)
+                        } else item
+                    })
+                }
+            }
+            val now = System.currentTimeMillis()
+            val bytes = _state.value.doneBytes
+            val inst = (bytes - lastBytes).coerceAtLeast(0) * 1000.0 / (now - lastTime).coerceAtLeast(1)
+            speed = if (speed == 0.0) inst else speed * 0.7 + inst * 0.3
+            lastBytes = bytes
+            lastTime = now
+            _state.update { it.copy(speedBps = speed.toLong()) }
+        }
+    }
+
+    private fun setItem(id: String, f: (TransferItemState) -> TransferItemState) =
+        _state.update { st -> st.copy(items = st.items.map { if (it.id == id) f(it) else it }) }
+
+    private fun status(msg: String) = _state.update { it.copy(statusMessage = msg) }
+
+    private fun fail(message: String) = finish(SessionPhase.FAILED, message)
+
+    private fun finish(phase: SessionPhase, error: String? = null) {
+        if (!_state.value.phase.isActive) return
+        teardown()
+        _state.update { it.copy(phase = phase, error = error, statusMessage = null, speedBps = 0) }
+    }
+
+    private fun teardown() {
+        server?.let { s -> runCatching { s.stop() } }
+        server = null
+        hotspot.stop()
+        joiner.leave()
+    }
+
+    private fun logHistory(record: HistoryRecord, key: String) {
+        if (!historyLogged.add(key)) return
+        scope.launch(Dispatchers.IO) {
+            runCatching { historySink().record(record) }.onFailure { Log.w(TAG, "history write failed", it) }
+        }
+    }
+
+    private val webPageBytes: ByteArray by lazy {
+        runCatching { appContext.assets.open("web/index.html").use { it.readBytes() } }
+            .getOrElse { "<h1>FileShare</h1>".toByteArray() }
+    }
+
+    private fun mimeFor(name: String): String =
+        android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
+
+    companion object {
+        private const val TAG = "TransferSession"
+        private const val TICK_MS = 250L
+        private fun itemId(i: Int) = "f$i"
+    }
+}
