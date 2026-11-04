@@ -64,7 +64,8 @@ fun HomeScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = { if (!adsRemoved && adsReady) BannerAd() },
+        // Never show ads while a transfer is running.
+        bottomBar = { if (!adsRemoved && adsReady && !state.phase.isActive) BannerAd() },
     ) { padding ->
         Column(
             Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),

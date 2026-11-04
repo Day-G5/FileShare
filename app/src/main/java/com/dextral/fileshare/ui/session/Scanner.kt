@@ -39,7 +39,9 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
     DisposableEffect(lifecycleOwner) {
         val future = ProcessCameraProvider.getInstance(context)
         var provider: ProcessCameraProvider? = null
+        var disposed = false
         future.addListener({
+            if (disposed) return@addListener // screen left before the camera was ready
             val p = future.get()
             provider = p
             val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
@@ -62,6 +64,7 @@ fun QrScanner(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
             }
         }, ContextCompat.getMainExecutor(context))
         onDispose {
+            disposed = true // listener runs on the main executor, same thread as onDispose
             provider?.unbindAll()
             scanner.close()
             executor.shutdown()

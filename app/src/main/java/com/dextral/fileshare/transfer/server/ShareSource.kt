@@ -61,4 +61,6 @@ class ServedItem(
     val id: String,
     val source: ShareSource,
     val sha256: String,
+    /** Size when the hash was computed; if the file changes afterwards the server refuses it (409). */
+    val size: Long = source.size,
 )

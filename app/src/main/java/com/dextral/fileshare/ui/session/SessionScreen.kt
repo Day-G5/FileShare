@@ -65,7 +65,7 @@ import com.dextral.fileshare.ui.common.formatSpeed
 import com.dextral.fileshare.ui.common.openSaved
 import com.dextral.fileshare.ui.perm.PermissionGate
 import com.dextral.fileshare.ui.perm.optionalNotificationPermissions
-import com.dextral.fileshare.ui.perm.wifiPermission
+import com.dextral.fileshare.ui.perm.transferNetworkPermissions
 import com.dextral.fileshare.ui.picker.PickerViewModel
 import android.Manifest
 
@@ -124,7 +124,9 @@ fun SessionScreen(kind: SessionKind, container: AppContainer, picker: PickerView
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (kind) {
                 SessionKind.SEND, SessionKind.PC_SHARE -> PermissionGate(
-                    required = listOf(wifiPermission()),
+                    required = transferNetworkPermissions() +
+                        // PC uploads are written straight to Downloads on Android 8/9.
+                        if (kind == SessionKind.PC_SHARE && Build.VERSION.SDK_INT <= 28) listOf(Manifest.permission.WRITE_EXTERNAL_STORAGE) else emptyList(),
                     optional = optionalNotificationPermissions(),
                     needLocationServices = true,
                     rationale = stringResource(if (Build.VERSION.SDK_INT >= 33) R.string.perm_send_rationale else R.string.perm_send_rationale_legacy),
@@ -139,13 +141,19 @@ fun SessionScreen(kind: SessionKind, container: AppContainer, picker: PickerView
                 SessionKind.RECEIVE -> {
                     val perms = buildList {
                         add(Manifest.permission.CAMERA)
-                        add(wifiPermission())
+                        addAll(transferNetworkPermissions())
                         if (Build.VERSION.SDK_INT <= 28) add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     }
                     val rationale = stringResource(
                         if (Build.VERSION.SDK_INT >= 33) R.string.perm_receive_rationale else R.string.perm_receive_rationale_legacy
                     ) + if (Build.VERSION.SDK_INT <= 28) "\n\n" + stringResource(R.string.perm_storage_rationale) else ""
-                    PermissionGate(required = perms, optional = optionalNotificationPermissions(), rationale = rationale) {
+                    // Android 8/9 join the hotspot via the legacy API, which can only see the SSID with Location on.
+                    PermissionGate(
+                        required = perms,
+                        optional = optionalNotificationPermissions(),
+                        needLocationServices = Build.VERSION.SDK_INT <= 28,
+                        rationale = rationale,
+                    ) {
                         if (state.phase == SessionPhase.IDLE) ScanContent(sm::startReceive)
                         else SessionBody(state, onStop = { confirmStop = true }, onDone = ::finish)
                     }

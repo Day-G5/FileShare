@@ -73,6 +73,7 @@ class TransferEndToEndTest {
     private lateinit var server: TransferServer
     private val acks = CopyOnWriteArrayList<String>()
     private val fullyServed = CopyOnWriteArrayList<String>()
+    private val dones = CopyOnWriteArrayList<String>()
     private val uploads = CopyOnWriteArrayList<Pair<String, ByteArray>>()
 
     private val small = BytesSource("hello.txt", "hello world".toByteArray(), "text/plain")
@@ -94,6 +95,7 @@ class TransferEndToEndTest {
             listener = object : ServerListener {
                 override fun onAck(id: String, remote: String) { acks += id }
                 override fun onItemServedFully(id: String) { fullyServed += id }
+                override fun onDone(remote: String) { dones += remote }
             },
             uploadHandler = UploadHandler { name, _, _, body, onProgress ->
                 val bytes = body.readBytes()
@@ -247,6 +249,45 @@ class TransferEndToEndTest {
         assertEquals(200, code)
         assertEquals("secret notes.txt", uploads.single().first)
         assertArrayEquals(payload, uploads.single().second)
+    }
+
+    @Test
+    fun doneEndpointNotifiesSender() = runBlocking {
+        client().done()
+        assertEquals(1, dones.size)
+    }
+
+    @Test
+    fun rangeTailDoesNotCountAsFullyServed() {
+        raw(Protocol.PATH_FILE + "a?t=$token", headers = mapOf("Range" to "bytes=6-"))
+        assertTrue(fullyServed.isEmpty())
+    }
+
+    @Test
+    fun fileThatChangedSizeIsRefused() = runBlocking {
+        val grower = object : ShareSource {
+            var data = "abc".toByteArray()
+            override val name = "grow.txt"
+            override val mime = "text/plain"
+            override val size get() = data.size.toLong()
+            override fun open(offset: Long): InputStream = data.inputStream(offset.toInt(), data.size - offset.toInt())
+        }
+        val srv = TransferServer(token, "x", listOf(ServedItem("g", grower, Hashing.sha256("abc".byteInputStream()))), preferredPort = 0)
+        srv.start()
+        try {
+            grower.data = "abcdef".toByteArray()
+            val c = TransferClient("http://127.0.0.1:${srv.port}", token, retryDelayMs = 10)
+            val item = c.fetchManifest().items.single()
+            assertEquals(3L, item.size)
+            try {
+                c.download(item, tmp.root.resolve("g.part"))
+                fail("expected IntegrityException")
+            } catch (e: IntegrityException) {
+                assertTrue(e.message!!.contains("changed"))
+            }
+        } finally {
+            srv.stop()
+        }
     }
 
     @Test

@@ -20,7 +20,10 @@ val testInterstitialId = "ca-app-pub-3940256099942544/1033173712" // interstitia
 val releaseAdmobAppId = (findProperty("ADMOB_APP_ID") as String?) ?: testAdmobAppId        // TODO real ID
 val releaseBannerId = (findProperty("ADMOB_BANNER_ID") as String?) ?: testBannerId         // TODO real ID
 val releaseInterstitialId = (findProperty("ADMOB_INTERSTITIAL_ID") as String?) ?: testInterstitialId // TODO real ID
-val removeAdsProductId = (findProperty("IAP_REMOVE_ADS_ID") as String?) ?: "remove_ads"
+if (findProperty("ADMOB_APP_ID") == null && gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }) {
+    logger.warn("WARNING: ADMOB_* properties not set - this release build uses Google TEST ad IDs and will earn nothing.")
+}
+val removeAdsProductId =(findProperty("IAP_REMOVE_ADS_ID") as String?) ?: "remove_ads"
 
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {

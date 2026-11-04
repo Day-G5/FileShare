@@ -8,7 +8,6 @@ import com.dextral.fileshare.transfer.server.FileShareSource
 import com.dextral.fileshare.transfer.server.ShareSource
 import com.dextral.fileshare.transfer.server.skipFully
 import java.io.File
-import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.InputStream
 
@@ -89,7 +88,4 @@ object ShareSources {
         if (!f.canRead()) return null
         return FileShareSource(f, name = displayName, mime = APK_MIME, group = group)
     }
-
-    /** Convenience: read whole file to check it's openable (used in tests of providers). */
-    internal fun canOpen(file: File) = runCatching { FileInputStream(file).close() }.isSuccess
 }

@@ -28,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,7 +59,10 @@ class TransferSessionManager(
     private val _state = MutableStateFlow(SessionState())
     val state: StateFlow<SessionState> = _state.asStateFlow()
 
+    @Volatile
     private var job: Job? = null
+
+    @Volatile
     private var server: TransferServer? = null
 
     /** Hot progress counters written from server/client threads, published by the ticker. */
@@ -87,8 +91,17 @@ class TransferSessionManager(
         val qr = QrPayload.decode(qrContent) ?: return false
         if (_state.value.phase.isActive) return false
         begin(SessionRole.RECEIVE)
-        job = scope.launch { runReceive(qr) }
+        job = launchSession { runReceive(qr) }
         return true
+    }
+
+    /** Runs a session body; network resources are always released when it ends or is cancelled. */
+    private fun launchSession(body: suspend () -> Unit): Job = scope.launch {
+        try {
+            body()
+        } finally {
+            teardown()
+        }
     }
 
     /**
@@ -99,9 +112,11 @@ class TransferSessionManager(
         val s = _state.value
         if (!s.phase.isActive) return
         val endPhase = if (s.role == SessionRole.PC_SHARE && s.completedCount > 0) SessionPhase.COMPLETED else SessionPhase.CANCELLED
+        // Publish the terminal phase first so late server/client callbacks can't revive the session,
+        // then cancel; the session coroutine's finally block releases server, hotspot and network.
+        _state.update { if (it.phase.isActive) it.copy(phase = endPhase, statusMessage = null, speedBps = 0) else it }
         job?.cancel()
         teardown()
-        _state.update { it.copy(phase = endPhase, statusMessage = null) }
     }
 
     /** Clears a finished session so a new one can start. */
@@ -114,9 +129,12 @@ class TransferSessionManager(
 
     private fun startServing(role: SessionRole, sources: List<ShareSource>) {
         if (_state.value.phase.isActive) return
-        if (role == SessionRole.SEND && sources.isEmpty()) return
         begin(role)
-        job = scope.launch { runServer(role, sources) }
+        if (role == SessionRole.SEND && sources.isEmpty()) {
+            fail("None of the selected files could be read")
+            return
+        }
+        job = launchSession { runServer(role, sources) }
     }
 
     private suspend fun runServer(role: SessionRole, sources: List<ShareSource>) {
@@ -128,8 +146,9 @@ class TransferSessionManager(
             }
             sources.forEachIndexed { i, src ->
                 status("Preparing ${i + 1} of ${sources.size}…")
+                val sizeAtHash = src.size
                 val sha = withContext(Dispatchers.IO) { hashSource(src) }
-                served += ServedItem(itemId(i), src, sha)
+                served += ServedItem(itemId(i), src, sha, sizeAtHash)
             }
 
             // 2. Network: hotspot first for phone-to-phone; LAN first for PC (the PC is usually on the router).
@@ -145,8 +164,9 @@ class TransferSessionManager(
                 uploadHandler = if (role == SessionRole.PC_SHARE) uploadHandler() else null,
                 webPage = { webPageBytes },
             )
+            server = srv // set before start so teardown() can always stop it
             withContext(Dispatchers.IO) { srv.start() }
-            server = srv
+            ensureActiveSession()
 
             val qr = QrPayload(
                 ssid = net.info?.ssid,
@@ -159,6 +179,7 @@ class TransferSessionManager(
             )
             val pcUrl = "http://${net.hosts.first()}:${srv.port}/?${Protocol.TOKEN_PARAM}=$token"
             _state.update {
+                if (!it.phase.isActive) return@update it
                 it.copy(
                     phase = SessionPhase.WAITING_FOR_PEER,
                     qrContent = if (role == SessionRole.PC_SHARE) pcUrl else qr.encode(),
@@ -221,8 +242,13 @@ class TransferSessionManager(
         override fun onBytesServed(id: String, position: Long, size: Long) {
             liveBytes.merge(id, position) { a, b -> maxOf(a, b) }
             if (_state.value.phase == SessionPhase.WAITING_FOR_PEER) {
-                _state.update { it.copy(phase = SessionPhase.TRANSFERRING) }
+                _state.update { if (it.phase == SessionPhase.WAITING_FOR_PEER) it.copy(phase = SessionPhase.TRANSFERRING) else it }
             }
+        }
+
+        override fun onDone(remote: String) {
+            // Receiver finished (some items may have failed verification and were never acked).
+            if (role == SessionRole.SEND) completeSendSoon()
         }
 
         override fun onItemServedFully(id: String) {
@@ -233,18 +259,14 @@ class TransferSessionManager(
         override fun onAck(id: String, remote: String) {
             markSent(id, channel = "phone")
             val s = _state.value
-            if (role == SessionRole.SEND && s.items.all { it.status == ItemStatus.DONE }) {
-                scope.launch {
-                    delay(1_500) // let the last ack response flush before the hotspot goes away
-                    finish(SessionPhase.COMPLETED)
-                }
-            }
+            if (role == SessionRole.SEND && s.items.all { it.status == ItemStatus.DONE }) completeSendSoon()
         }
 
         override fun onUploadProgress(uploadId: Int, name: String, bytes: Long, total: Long) {
             val id = "up-$uploadId"
             if (_state.value.items.none { it.id == id }) {
                 _state.update {
+                    if (!it.phase.isActive || it.items.any { i -> i.id == id }) return@update it
                     it.copy(
                         phase = SessionPhase.TRANSFERRING,
                         items = it.items + TransferItemState(id, name, total, "application/octet-stream", status = ItemStatus.ACTIVE, incoming = true),
@@ -258,6 +280,7 @@ class TransferSessionManager(
             val id = "up-$uploadId"
             liveBytes.remove(id)
             _state.update { st ->
+                if (!st.phase.isActive) return@update st
                 val exists = st.items.any { it.id == id }
                 val base = if (exists) st.items else st.items + TransferItemState(id, name, total, "application/octet-stream", incoming = true)
                 st.copy(items = base.map {
@@ -271,6 +294,23 @@ class TransferSessionManager(
                 key = id,
             )
         }
+    }
+
+    private val completing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    private fun completeSendSoon() {
+        if (!completing.compareAndSet(false, true)) return
+        scope.launch {
+            delay(1_500) // let the last response flush before the hotspot goes away
+            val s = _state.value
+            finish(if (s.items.isNotEmpty() && s.completedCount == 0) SessionPhase.FAILED else SessionPhase.COMPLETED,
+                error = if (s.completedCount < s.items.size) "${s.items.size - s.completedCount} file(s) weren't received" else null)
+            job?.cancel()
+        }
+    }
+
+    private fun ensureActiveSession() {
+        if (!_state.value.phase.isActive) throw CancellationException("session ended")
     }
 
     private fun uploadHandler() = UploadHandler { name, _, mime, body, onProgress ->
@@ -289,11 +329,13 @@ class TransferSessionManager(
         }
     }
 
-    private fun hashSource(src: ShareSource): String {
+    private suspend fun hashSource(src: ShareSource): String {
         val md = Hashing.newDigest()
+        val ctx = kotlin.coroutines.coroutineContext
         src.open(0).use { input ->
             val buf = ByteArray(64 * 1024)
             while (true) {
+                ctx.ensureActive()
                 val n = input.read(buf)
                 if (n < 0) break
                 md.update(buf, 0, n)
@@ -331,26 +373,41 @@ class TransferSessionManager(
             }
             scope.launch { tickProgressWhileActive() }
 
+            val ids = manifest.items.map { it.id }
+            if (ids.any { !VALID_ID.matches(it) } || ids.toSet().size != ids.size) {
+                throw IllegalStateException("The sender's file list is invalid")
+            }
+
             val partDir = store.partDir(qr.token.hashCode().toUInt().toString(16))
-            for (item in manifest.items) {
+            manifest.items.forEachIndexed { index, item ->
+                ensureActiveSession()
                 setItem(item.id) { it.copy(status = ItemStatus.ACTIVE) }
-                val part = java.io.File(partDir, "${item.id}.part")
+                // Local file name never comes from the peer.
+                val part = java.io.File(partDir, "$index.part")
                 try {
                     client.download(item, part) { liveBytes[item.id] = it }
+                    ensureActiveSession()
                     val uri = withContext(Dispatchers.IO) { store.saveVerified(part, item.name, item.mime, item.group) }
                     part.delete()
                     liveBytes.remove(item.id)
                     setItem(item.id) { it.copy(status = ItemStatus.DONE, bytesDone = item.size, savedUri = uri.toString()) }
-                    runCatching { client.ack(item.id) }
                     logHistory(HistoryRecord(TransferDirection.RECEIVED, item.name, item.size, item.mime, uri.toString(), peer, "phone", true), item.id)
-                } catch (e: IntegrityException) {
+                    retrying { client.ack(item.id) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: com.dextral.fileshare.transfer.client.TransferException) {
+                    throw e // connection to the sender is gone: fail the session
+                } catch (e: java.io.IOException) {
+                    // Corrupt file or local save failure: mark this file failed, carry on with the rest.
                     part.delete()
                     liveBytes.remove(item.id)
-                    setItem(item.id) { it.copy(status = ItemStatus.FAILED, error = "File was corrupted in transit") }
+                    val reason = if (e is IntegrityException) "File was corrupted in transit" else "Couldn't save: ${e.message}"
+                    setItem(item.id) { it.copy(status = ItemStatus.FAILED, error = reason) }
                     logHistory(HistoryRecord(TransferDirection.RECEIVED, item.name, item.size, item.mime, null, peer, "phone", false), item.id)
                 }
             }
-            partDir.delete()
+            retrying { client.done() }
+            partDir.deleteRecursively()
             val s = _state.value
             finish(if (s.completedCount == 0 && s.items.isNotEmpty()) SessionPhase.FAILED else SessionPhase.COMPLETED,
                 error = if (s.failedCount > 0) "${s.failedCount} file(s) failed verification" else null)
@@ -364,9 +421,24 @@ class TransferSessionManager(
 
     // ------------------------------------------------------------------ plumbing
 
+    /** Best-effort notification to the sender; retried briefly, never fails the session. */
+    private suspend fun retrying(block: suspend () -> Unit) {
+        repeat(3) { attempt ->
+            try {
+                block()
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt < 2) delay(500L * (attempt + 1))
+            }
+        }
+    }
+
     private fun begin(role: SessionRole) {
         liveBytes.clear()
         historyLogged.clear()
+        completing.set(false)
         _state.value = SessionState(role = role, phase = SessionPhase.PREPARING, startedAtMs = System.currentTimeMillis())
         TransferService.start(appContext)
     }
@@ -411,6 +483,7 @@ class TransferSessionManager(
         _state.update { it.copy(phase = phase, error = error, statusMessage = null, speedBps = 0) }
     }
 
+    @Synchronized
     private fun teardown() {
         server?.let { s -> runCatching { s.stop() } }
         server = null
@@ -437,6 +510,7 @@ class TransferSessionManager(
     companion object {
         private const val TAG = "TransferSession"
         private const val TICK_MS = 250L
+        private val VALID_ID = Regex("^[A-Za-z0-9_-]{1,32}$")
         private fun itemId(i: Int) = "f$i"
     }
 }

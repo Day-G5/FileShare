@@ -64,17 +64,25 @@ class TransferClient(
         }
     }
 
-    suspend fun ack(id: String) = withContext(Dispatchers.IO) {
-        val conn = open(url(Protocol.PATH_ACK + id), "POST")
+    suspend fun ack(id: String) = post(Protocol.PATH_ACK + enc(id))
+
+    /** Tells the sender this receiver has finished with the manifest. */
+    suspend fun done() = post(Protocol.PATH_DONE)
+
+    private suspend fun post(path: String) = withContext(Dispatchers.IO) {
+        val conn = open(url(path), "POST")
         try {
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(0)
             conn.outputStream.close()
-            conn.responseCode
+            val code = conn.responseCode
+            if (code != 200) throw IOException("HTTP $code for $path")
         } finally {
             conn.disconnect()
         }
     }
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     /**
      * Downloads [item] into [partFile], resuming from whatever is already there, retrying on
@@ -177,7 +185,7 @@ class TransferClient(
         digest: MessageDigest,
         onProgress: (Long) -> Unit,
     ): Long {
-        val conn = open(url(Protocol.PATH_FILE + item.id))
+        val conn = open(url(Protocol.PATH_FILE + enc(item.id)))
         if (offset > 0) conn.setRequestProperty("Range", "bytes=$offset-")
         try {
             val code = conn.responseCode
@@ -190,6 +198,7 @@ class TransferClient(
                 200 -> false
                 401 -> throw TransferException("Sender rejected the session token")
                 404 -> throw TransferException("Sender no longer offers ${item.name}")
+                409 -> throw IntegrityException("${item.name} changed on the sender")
                 416 -> {
                     // We think we have more than exists. Throw away and restart.
                     partFile.delete()
@@ -209,6 +218,7 @@ class TransferClient(
                         coroutineContext.ensureActive()
                         val n = input.read(buf)
                         if (n < 0) break
+                        if (position + n > item.size) throw IntegrityException("${item.name} is larger than announced")
                         out.write(buf, 0, n)
                         digest.update(buf, 0, n)
                         written += n

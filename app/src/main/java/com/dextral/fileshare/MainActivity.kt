@@ -24,14 +24,15 @@ class MainActivity : ComponentActivity() {
         val container = (application as FileShareApp).container
 
         container.billingManager.start()
-        if (savedInstanceState == null) container.adsManager.start(this)
+        // Idempotent; must also run after process death when the activity is restored.
+        container.adsManager.start(this)
 
         // Interstitial only on the transition into COMPLETED.
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 container.sessionManager.state.collect { s ->
                     if (s.phase == SessionPhase.COMPLETED && lastPhase != SessionPhase.COMPLETED) {
-                        container.adsManager.onTransferCompleted(this@MainActivity) { container.sessionManager.state.value.phase.isActive }
+                        container.adsManager.onTransferCompleted(this@MainActivity, s.startedAtMs) { container.sessionManager.state.value.phase.isActive }
                     }
                     lastPhase = s.phase
                 }

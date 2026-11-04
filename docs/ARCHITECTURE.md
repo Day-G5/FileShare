@@ -33,4 +33,12 @@ History: `AppContainer.historySink` receives a `HistoryRecord` for each finished
 
 ## Protocol
 See `transfer/protocol/Protocol.kt`. QR: `fileshare://v1?s=&p=&sec=&h=ip1,ip2&o=port&t=token&n=name`.
-Token required on every request. `Range` resume, SHA-256 verify, `POST /api/ack/{id}` after save.
+Token required on every request. `Range` resume, SHA-256 verify, `POST /api/ack/{id}` after save,
+`POST /api/done` when the receiver has finished (sender then completes even if some files failed).
+The sender snapshots each file's size when hashing; if the file changes afterwards it answers 409.
+The receiver names part files by index, never by the peer's id.
+
+## Permissions per Android version
+- 8–12: ACCESS_FINE_LOCATION + Location services on (hotspot; legacy join on 8/9). 8/9 also WRITE_EXTERNAL_STORAGE.
+- 13+: NEARBY_WIFI_DEVICES (neverForLocation), POST_NOTIFICATIONS (optional).
+- 17+ (targetSdk 37): ACCESS_LOCAL_NETWORK (runtime) for the LAN server/client.

@@ -34,6 +34,9 @@ interface ServerListener {
     /** The receiver saved and verified item [id]. */
     fun onAck(id: String, remote: String) {}
 
+    /** The receiver finished processing the manifest. */
+    fun onDone(remote: String) {}
+
     fun onUploadProgress(uploadId: Int, name: String, bytes: Long, total: Long) {}
     fun onUploadFinished(uploadId: Int, name: String, total: Long, savedAs: String?, error: Throwable?) {}
 }
@@ -56,7 +59,7 @@ class TransferServer(
         Manifest(
             sender = senderName,
             items = items.map {
-                ManifestItem(it.id, it.source.name, it.source.size, it.source.mime, it.sha256, it.source.group)
+                ManifestItem(it.id, it.source.name, it.size, it.source.mime, it.sha256, it.source.group)
             },
             acceptsUploads = uploadHandler != null,
         ),
@@ -84,10 +87,16 @@ class TransferServer(
         // Never gzip: it would switch to chunked encoding and break Content-Length/Range resume.
         override fun useGzipWhenAccepted(r: Response): Boolean = false
 
-        override fun serve(session: IHTTPSession): Response = try {
-            route(session)
-        } catch (e: Exception) {
-            text(Response.Status.INTERNAL_ERROR, "Server error")
+        override fun serve(session: IHTTPSession): Response {
+            val response = try {
+                route(session)
+            } catch (e: Exception) {
+                text(Response.Status.INTERNAL_ERROR, "Server error")
+            }
+            // Any error on a request that may carry a body: close instead of reusing the
+            // connection, so unread body bytes are never parsed as the next request.
+            if (session.method != Method.GET && response.status.requestStatus >= 400) response.closeConnection(true)
+            return response
         }
     }
 
@@ -118,6 +127,10 @@ class TransferServer(
                     text(NanoHTTPD.Response.Status.NOT_FOUND, "Unknown item")
                 }
             }
+            method == NanoHTTPD.Method.POST && uri == Protocol.PATH_DONE -> {
+                listener.onDone(session.remoteIpAddress.orEmpty())
+                text(NanoHTTPD.Response.Status.OK, "ok")
+            }
             method == NanoHTTPD.Method.POST && uri == Protocol.PATH_UPLOAD -> serveUpload(session)
             else -> text(NanoHTTPD.Response.Status.NOT_FOUND, "Not found")
         }
@@ -132,7 +145,8 @@ class TransferServer(
 
     private fun serveFile(id: String, session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
         val item = itemsById[id] ?: return text(NanoHTTPD.Response.Status.NOT_FOUND, "Unknown item")
-        val size = item.source.size
+        val size = item.size
+        if (item.source.size != size) return text(NanoHTTPD.Response.Status.CONFLICT, "File changed since it was shared")
         val range = RangeSpec.parse(session.headers["range"], size)
         val (status, start, length) = when (range) {
             RangeResult.Full -> Triple(NanoHTTPD.Response.Status.OK, 0L, size)
@@ -191,6 +205,7 @@ class TransferServer(
         private val size: Long,
     ) : FilterInputStream(input) {
         private var finished = false
+        private val startedAtZero = position == 0L
 
         override fun read(): Int {
             val b = super.read()
@@ -207,7 +222,8 @@ class TransferServer(
         private fun advance(n: Long) {
             position += n
             listener.onBytesServed(id, position, size)
-            if (!finished && position >= end && end == size) {
+            // Only a whole-file download counts as "served" (not a resume tail or a range probe).
+            if (!finished && startedAtZero && position >= end && end == size) {
                 finished = true
                 listener.onItemServedFully(id)
             }

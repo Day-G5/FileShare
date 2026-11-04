@@ -117,7 +117,10 @@ class AdsManager(
      * Call (main thread) when a session transitions into COMPLETED. [isSessionActive] is re-checked right
      * before showing so an ad is never shown while a new transfer is running.
      */
-    fun onTransferCompleted(activity: Activity, isSessionActive: () -> Boolean) {
+    fun onTransferCompleted(activity: Activity, sessionKey: Long, isSessionActive: () -> Boolean) {
+        // Activity recreation (rotation) re-observes the same COMPLETED state; count each session once.
+        if (prefs.getLong(KEY_LAST_SESSION, -1L) == sessionKey) return
+        prefs.edit().putLong(KEY_LAST_SESSION, sessionKey).apply()
         val completed = prefs.getInt(KEY_COMPLETED, 0) + 1
         prefs.edit().putInt(KEY_COMPLETED, completed).apply()
         if (adsRemoved()) return
@@ -146,5 +149,6 @@ class AdsManager(
         const val TAG = "AdsManager"
         const val KEY_COMPLETED = "completed_transfers"
         const val KEY_LAST_SHOWN = "last_interstitial_ms"
+        const val KEY_LAST_SESSION = "last_completed_session"
     }
 }

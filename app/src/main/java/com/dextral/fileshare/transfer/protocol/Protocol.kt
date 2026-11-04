@@ -14,6 +14,7 @@ import kotlinx.serialization.json.Json
  *  GET  /api/manifest          -> [Manifest] JSON
  *  GET  /api/file/{id}         -> file bytes; honours `Range: bytes=a-b` (206) for resume
  *  POST /api/ack/{id}          -> receiver confirms it saved+verified item {id}
+ *  POST /api/done              -> receiver has finished the whole manifest (success or not)
  *  POST /api/upload?name=...   -> raw request body is saved as a file (PC -> phone)
  */
 object Protocol {
@@ -25,6 +26,7 @@ object Protocol {
     const val PATH_FILE = "/api/file/"
     const val PATH_ACK = "/api/ack/"
     const val PATH_UPLOAD = "/api/upload"
+    const val PATH_DONE = "/api/done"
     const val DEFAULT_PORT = 8765
 
     val json = Json {

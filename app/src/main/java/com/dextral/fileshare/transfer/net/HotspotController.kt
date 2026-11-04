@@ -29,6 +29,7 @@ class HotspotController(context: Context) {
     private val appContext = context.applicationContext
     private val wifi = appContext.getSystemService(WifiManager::class.java)
     private val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
+    @Volatile
     private var reservation: WifiManager.LocalOnlyHotspotReservation? = null
 
     @SuppressLint("MissingPermission")
@@ -37,11 +38,13 @@ class HotspotController(context: Context) {
         val res = suspendCancellableCoroutine { cont ->
             val callback = object : WifiManager.LocalOnlyHotspotCallback() {
                 override fun onStarted(r: WifiManager.LocalOnlyHotspotReservation) {
-                    if (cont.isActive) cont.resume(Result.success(r)) else r.close()
+                    // If the caller was cancelled meanwhile, close the reservation instead of leaking it.
+                    if (cont.isActive) cont.resume(Result.success(r)) { _, _, _ -> r.close() } else r.close()
                 }
 
                 override fun onStopped() {
-                    reservation = null
+                    // Don't clear [reservation] here: a late callback from an old reservation must not
+                    // orphan a newer one. close() on a stopped reservation is harmless.
                 }
 
                 override fun onFailed(reason: Int) {
@@ -64,7 +67,12 @@ class HotspotController(context: Context) {
             }
         }.getOrThrow()
         reservation = res
-        return readInfo(res)
+        return try {
+            readInfo(res)
+        } catch (e: Exception) {
+            stop()
+            throw e
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -113,8 +121,9 @@ class HotspotController(context: Context) {
         null
     }
 
+    @Synchronized
     fun stop() {
-        reservation?.close()
+        reservation?.let { runCatching { it.close() } }
         reservation = null
     }
 }

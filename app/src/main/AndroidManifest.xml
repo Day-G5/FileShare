@@ -13,6 +13,8 @@
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="33" />
+    <!-- Android 17+: required (runtime) for any socket to/from the local network. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Android 8-12 require location for the same Wi-Fi operations. -->
     <uses-permission
         android:name="android.permission.ACCESS_FINE_LOCATION"

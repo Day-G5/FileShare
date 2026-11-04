@@ -47,6 +47,15 @@ import com.dextral.fileshare.ui.common.findActivity
 fun wifiPermission(): String =
     if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
 
+/**
+ * Everything needed to host or join a transfer: the Wi-Fi permission, plus on Android 17+
+ * ACCESS_LOCAL_NETWORK (apps targeting API 37 need it for any LAN socket, client or server).
+ */
+fun transferNetworkPermissions(): List<String> = buildList {
+    add(wifiPermission())
+    if (Build.VERSION.SDK_INT >= 37) add(Manifest.permission.ACCESS_LOCAL_NETWORK)
+}
+
 fun audioPermission(): String =
     if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE
 

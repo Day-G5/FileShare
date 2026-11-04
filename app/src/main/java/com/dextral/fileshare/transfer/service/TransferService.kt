@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
  * It only mirrors [com.dextral.fileshare.transfer.session.TransferSessionManager.state] into a notification.
  */
 class TransferService : LifecycleService() {
+    private var lastStartId = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -35,7 +36,8 @@ class TransferService : LifecycleService() {
             manager.state.collectLatest { s ->
                 if (!s.phase.isActive) {
                     ServiceCompat.stopForeground(this@TransferService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    // Only stop if no newer start request arrived (a new session may already be starting).
+                    stopSelf(lastStartId)
                 } else {
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(s))
                 }
@@ -45,8 +47,16 @@ class TransferService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
+        lastStartId = startId
+        val manager = (application as FileShareApp).container.sessionManager
+        // Every startForegroundService() must be answered with startForeground(), even when this
+        // instance is already running (a new session started right as the previous one ended).
+        startInForeground(buildNotification(manager.state.value))
         if (intent?.action == ACTION_STOP) {
-            (application as FileShareApp).container.sessionManager.stop()
+            manager.stop()
+        } else if (!manager.state.value.phase.isActive) {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
         }
         return START_NOT_STICKY
     }
@@ -98,7 +108,13 @@ class TransferService : LifecycleService() {
         private const val ACTION_STOP = "com.dextral.fileshare.STOP"
 
         fun start(context: Context) {
-            ContextCompat.startForegroundService(context, Intent(context, TransferService::class.java))
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, TransferService::class.java))
+            } catch (e: IllegalStateException) {
+                // ForegroundServiceStartNotAllowedException (12+) if somehow started from the background.
+                // The session still runs while the app is visible.
+                android.util.Log.w("TransferService", "foreground start refused", e)
+            }
         }
 
         private fun ensureChannel(context: Context) {
