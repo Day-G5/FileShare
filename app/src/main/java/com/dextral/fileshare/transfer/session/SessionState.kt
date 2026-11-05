@@ -55,6 +55,8 @@ data class SessionState(
     val networkName: String? = null,
     val networkPassword: String? = null,
     val usingHotspot: Boolean = false,
+    /** How the peer reaches us (set once the endpoint is up). */
+    val networkMode: com.dextral.fileshare.transfer.net.NetworkMode? = null,
     val peerName: String? = null,
     val error: String? = null,
     /** Bytes per second averaged over the last few seconds. */

@@ -8,7 +8,10 @@ import com.dextral.fileshare.transfer.client.IntegrityException
 import com.dextral.fileshare.transfer.client.TransferClient
 import com.dextral.fileshare.transfer.net.HotspotController
 import com.dextral.fileshare.transfer.net.HotspotInfo
+import com.dextral.fileshare.transfer.net.CurrentWifi
 import com.dextral.fileshare.transfer.net.NetworkAddresses
+import com.dextral.fileshare.transfer.net.NetworkMode
+import com.dextral.fileshare.transfer.net.NetworkPlanner
 import com.dextral.fileshare.transfer.net.WifiJoiner
 import com.dextral.fileshare.transfer.protocol.Hashing
 import com.dextral.fileshare.transfer.protocol.PinGate
@@ -77,7 +80,7 @@ class TransferSessionManager(
 
     /** What the current/last send or PC share was started with, for [restart]. */
     @Volatile
-    private var lastServing: Pair<SessionRole, List<ShareSource>>? = null
+    private var lastServing: ServingRequest? = null
 
     /** Live endpoint of the current serving session, needed to rebuild QR/URL after a hotspot restart. */
     @Volatile
@@ -95,11 +98,17 @@ class TransferSessionManager(
 
     // ------------------------------------------------------------------ public API
 
-    /** Phone-to-phone send. Shows a QR for the receiver to scan. */
-    fun startSend(sources: List<ShareSource>) = startServing(SessionRole.SEND, sources)
+    /**
+     * Phone-to-phone send. Shows a QR for the receiver to scan.
+     * [mode] null = default: current Wi-Fi when connected, else a hotspot (the other is the fallback).
+     */
+    fun startSend(sources: List<ShareSource>, mode: NetworkMode? = null) = startServing(SessionRole.SEND, sources, mode)
 
-    /** Share with a PC browser (download from phone and upload to phone). */
-    fun startPcShare(sources: List<ShareSource>) = startServing(SessionRole.PC_SHARE, sources)
+    /** Share with a PC browser (download from phone and upload to phone). [mode] as for [startSend]. */
+    fun startPcShare(sources: List<ShareSource>, mode: NetworkMode? = null) = startServing(SessionRole.PC_SHARE, sources, mode)
+
+    /** The phone's own Wi-Fi right now, for the "Use current Wi-Fi / Create hotspot" choice. */
+    fun currentWifi(): CurrentWifi = CurrentWifi(hotspot.isOnWifi(), currentWifiName())
 
     /** Receiver scanned a QR. Returns false (and does nothing) if it isn't a FileShare QR. */
     fun startReceive(qrContent: String): Boolean {
@@ -146,26 +155,28 @@ class TransferSessionManager(
      */
     fun restart(): Boolean {
         if (_state.value.phase.isActive) return false
-        val (role, sources) = lastServing ?: return false
-        startServing(role, sources)
+        val req = lastServing ?: return false
+        startServing(req.role, req.sources, req.mode)
         return true
     }
 
     // ------------------------------------------------------------------ sending
 
-    private fun startServing(role: SessionRole, sources: List<ShareSource>) {
+    private class ServingRequest(val role: SessionRole, val sources: List<ShareSource>, val mode: NetworkMode?)
+
+    private fun startServing(role: SessionRole, sources: List<ShareSource>, mode: NetworkMode?) {
         if (_state.value.phase.isActive) return
-        lastServing = role to sources
+        lastServing = ServingRequest(role, sources, mode)
         autoRestartsLeft = 1
         begin(role)
         if (role == SessionRole.SEND && sources.isEmpty()) {
             fail("None of the selected files could be read")
             return
         }
-        job = launchSession { runServer(role, sources) }
+        job = launchSession { runServer(role, sources, mode) }
     }
 
-    private suspend fun runServer(role: SessionRole, sources: List<ShareSource>) {
+    private suspend fun runServer(role: SessionRole, sources: List<ShareSource>, mode: NetworkMode?) {
         try {
             // 1. Hash everything (the receiver verifies against these).
             val served = ArrayList<ServedItem>(sources.size)
@@ -179,8 +190,8 @@ class TransferSessionManager(
                 served += ServedItem(itemId(i), src, sha, sizeAtHash)
             }
 
-            // 2. Network: hotspot first for phone-to-phone; LAN first for PC (the PC is usually on the router).
-            val net = chooseNetwork(preferLan = role == SessionRole.PC_SHARE)
+            // 2. Network: the chosen mode (default: current Wi-Fi if connected), the other as fallback.
+            val net = chooseNetwork(role, mode)
 
             // 3. Server.
             // Full token travels only inside QR codes; browsers that type the short URL use the PIN.
@@ -212,7 +223,8 @@ class TransferSessionManager(
     private fun publishEndpoint(net: NetChoice, phase: SessionPhase?, note: String? = net.note) {
         val ep = endpoint ?: return
         val qr = QrPayload(
-            ssid = net.info?.ssid,
+            // In Wi-Fi mode the SSID is informational (security NONE = no join), used in error hints.
+            ssid = net.info?.ssid ?: net.lanName,
             password = net.info?.password,
             security = net.info?.security ?: WifiSecurity.NONE,
             hosts = net.hosts,
@@ -232,6 +244,7 @@ class TransferSessionManager(
                 networkName = net.info?.ssid ?: net.lanName,
                 networkPassword = net.info?.password,
                 usingHotspot = net.info != null,
+                networkMode = if (net.info != null) NetworkMode.HOTSPOT else NetworkMode.WIFI,
                 statusMessage = note,
             )
         }
@@ -278,29 +291,48 @@ class TransferSessionManager(
 
     private class NetChoice(val info: HotspotInfo?, val hosts: List<String>, val lanName: String?, val note: String?)
 
-    private suspend fun chooseNetwork(preferLan: Boolean): NetChoice {
-        fun lan(note: String?): NetChoice? {
-            if (!hotspot.isOnWifi()) return null
-            val hosts = NetworkAddresses.rankLanCandidates(NetworkAddresses.listIpv4(), hotspot.stationAddress())
-            if (hosts.isEmpty()) return null
-            return NetChoice(null, hosts, currentWifiName(), note)
+    private suspend fun chooseNetwork(role: SessionRole, requested: NetworkMode?): NetChoice {
+        val onWifi = hotspot.isOnWifi()
+        val order = NetworkPlanner.attemptOrder(requested, onWifi)
+        val wanted = requested ?: NetworkPlanner.defaultMode(onWifi)
+        var firstError: String? = if (wanted == NetworkMode.WIFI && !onWifi) "This phone isn't on Wi-Fi" else null
+        for (mode in order) {
+            val fallbackPrefix = firstError?.let { "$it. " }.orEmpty()
+            when (mode) {
+                NetworkMode.WIFI -> {
+                    // stationAddress() is the IPv4 of the Wi-Fi interface itself, so it's ranked first.
+                    val hosts = NetworkAddresses.rankLanCandidates(NetworkAddresses.listIpv4(), hotspot.stationAddress())
+                    if (hosts.isNotEmpty()) {
+                        val name = currentWifiName()
+                        return NetChoice(null, hosts, name, fallbackPrefix + wifiHint(role, name))
+                    }
+                    if (firstError == null) firstError = "Couldn't get this phone's Wi-Fi address"
+                }
+                NetworkMode.HOTSPOT -> {
+                    status("Starting hotspot…")
+                    try {
+                        val info = hotspot.start()
+                        val hosts = hotspot.awaitHotspotAddresses()
+                        if (hosts.isNotEmpty()) {
+                            return NetChoice(info, hosts, null, firstError?.let { "$it. Using a hotspot instead." })
+                        }
+                        hotspot.stop()
+                        if (firstError == null) firstError = "Hotspot started but has no address"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (firstError == null) firstError = e.message ?: "Hotspot unavailable"
+                    }
+                }
+            }
         }
-        if (preferLan) lan("Open the address below on a computer connected to the same Wi-Fi.")?.let { return it }
+        throw IllegalStateException("${firstError ?: "No network available"}. Connect to a Wi-Fi network or allow the hotspot and try again.")
+    }
 
-        status("Starting hotspot…")
-        val hotspotError: String = try {
-            val info = hotspot.start()
-            val hosts = hotspot.awaitHotspotAddresses()
-            if (hosts.isNotEmpty()) return NetChoice(info, hosts, null, null)
-            hotspot.stop()
-            "Hotspot started but has no address"
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            e.message ?: "Hotspot unavailable"
-        }
-        lan("$hotspotError. Using your Wi-Fi instead — the other device must join the same Wi-Fi.")?.let { return it }
-        throw IllegalStateException("$hotspotError. Connect to a Wi-Fi network and try again.")
+    private fun wifiHint(role: SessionRole, name: String?): String {
+        val net = name?.let { "“$it”" } ?: "the same Wi-Fi"
+        val who = if (role == SessionRole.PC_SHARE) "computer" else "other phone"
+        return "Connect the $who to $net. If it can't connect, the router may block devices from seeing each other — use Create hotspot instead."
     }
 
     @Suppress("DEPRECATION")
@@ -439,7 +471,17 @@ class TransferSessionManager(
             } else {
                 { url -> url.openConnection() as HttpURLConnection }
             }
-            val (client, manifest) = TransferClient.connectFirst(qr.baseUrls(), qr.token, opener)
+            val (client, manifest) = try {
+                TransferClient.connectFirst(qr.baseUrls(), qr.token, opener)
+            } catch (e: com.dextral.fileshare.transfer.client.TransferException) {
+                if (qr.needsWifiJoin || e.message?.contains("token") == true) throw e
+                // Same-Wi-Fi mode: most failures are "not on the same network" or router client isolation.
+                val net = qr.ssid?.let { "“$it”" } ?: "the same Wi-Fi as the sender"
+                throw IllegalStateException(
+                    "Couldn't reach the sender. Make sure this phone is connected to $net. " +
+                        "Some routers block devices from seeing each other; if so, ask the sender to use Create hotspot.",
+                )
+            }
             val peer = manifest.sender.ifEmpty { qr.senderName }
             _state.update { st ->
                 st.copy(
