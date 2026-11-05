@@ -74,8 +74,22 @@ class TransferSessionManager(
         if (!n.isNullOrBlank()) n else "${Build.MANUFACTURER} ${Build.MODEL}".trim()
     }
 
+    /** What the current/last send or PC share was started with, for [restart]. */
+    @Volatile
+    private var lastServing: Pair<SessionRole, List<ShareSource>>? = null
+
+    /** Live endpoint of the current serving session, needed to rebuild QR/URL after a hotspot restart. */
+    @Volatile
+    private var endpoint: Endpoint? = null
+
+    private class Endpoint(val role: SessionRole, val token: String, val port: Int)
+
+    @Volatile
+    private var autoRestartsLeft = 0
+
     init {
         scope.launch(Dispatchers.IO) { runCatching { store.cleanStaleParts() } }
+        hotspot.onLost = { reason -> scope.launch { onHotspotLost(reason) } }
     }
 
     // ------------------------------------------------------------------ public API
@@ -125,10 +139,23 @@ class TransferSessionManager(
         _state.value = SessionState()
     }
 
+    /**
+     * Starts the last send / PC share again with the same files (after "Hotspot stopped").
+     * Returns false if there is nothing to restart or a session is still running.
+     */
+    fun restart(): Boolean {
+        if (_state.value.phase.isActive) return false
+        val (role, sources) = lastServing ?: return false
+        startServing(role, sources)
+        return true
+    }
+
     // ------------------------------------------------------------------ sending
 
     private fun startServing(role: SessionRole, sources: List<ShareSource>) {
         if (_state.value.phase.isActive) return
+        lastServing = role to sources
+        autoRestartsLeft = 1
         begin(role)
         if (role == SessionRole.SEND && sources.isEmpty()) {
             fail("None of the selected files could be read")
@@ -167,35 +194,80 @@ class TransferSessionManager(
             server = srv // set before start so teardown() can always stop it
             withContext(Dispatchers.IO) { srv.start() }
             ensureActiveSession()
-
-            val qr = QrPayload(
-                ssid = net.info?.ssid,
-                password = net.info?.password,
-                security = net.info?.security ?: WifiSecurity.NONE,
-                hosts = net.hosts,
-                port = srv.port,
-                token = token,
-                senderName = deviceName,
-            )
-            val pcUrl = "http://${net.hosts.first()}:${srv.port}/?${Protocol.TOKEN_PARAM}=$token"
-            _state.update {
-                if (!it.phase.isActive) return@update it
-                it.copy(
-                    phase = SessionPhase.WAITING_FOR_PEER,
-                    qrContent = if (role == SessionRole.PC_SHARE) pcUrl else qr.encode(),
-                    pcUrl = pcUrl,
-                    networkName = net.info?.ssid ?: net.lanName,
-                    networkPassword = net.info?.password,
-                    usingHotspot = net.info != null,
-                    statusMessage = net.note,
-                )
-            }
+            endpoint = Endpoint(role, token, srv.port)
+            publishEndpoint(net, phase = SessionPhase.WAITING_FOR_PEER)
             tickProgressWhileActive()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             fail(e.message ?: "Couldn't start sharing")
         }
+    }
+
+    /** Puts the QR / URL / network details for [net] into the state. */
+    private fun publishEndpoint(net: NetChoice, phase: SessionPhase?, note: String? = net.note) {
+        val ep = endpoint ?: return
+        val qr = QrPayload(
+            ssid = net.info?.ssid,
+            password = net.info?.password,
+            security = net.info?.security ?: WifiSecurity.NONE,
+            hosts = net.hosts,
+            port = ep.port,
+            token = ep.token,
+            senderName = deviceName,
+        )
+        val pcUrl = "http://${net.hosts.first()}:${ep.port}/?${Protocol.TOKEN_PARAM}=${ep.token}"
+        _state.update {
+            if (!it.phase.isActive) return@update it
+            it.copy(
+                phase = phase ?: it.phase,
+                qrContent = if (ep.role == SessionRole.PC_SHARE) pcUrl else qr.encode(),
+                pcUrl = pcUrl,
+                networkName = net.info?.ssid ?: net.lanName,
+                networkPassword = net.info?.password,
+                usingHotspot = net.info != null,
+                statusMessage = note,
+            )
+        }
+    }
+
+    /**
+     * The system stopped our hotspot while sharing. Try once to bring it back (new SSID/password,
+     * same server and token); otherwise end with a restartable failure instead of hanging.
+     */
+    private suspend fun onHotspotLost(reason: String) {
+        val s = _state.value
+        if (!s.phase.isActive || !s.usingHotspot || s.role == SessionRole.RECEIVE) return
+        Log.w(TAG, "hotspot lost: $reason")
+        if (autoRestartsLeft > 0) {
+            autoRestartsLeft--
+            status("Hotspot stopped — restarting…")
+            try {
+                val info = hotspot.start()
+                val hosts = hotspot.awaitHotspotAddresses()
+                if (hosts.isNotEmpty() && _state.value.phase.isActive) {
+                    server?.restartIfDead()
+                    publishEndpoint(
+                        NetChoice(info, hosts, null, null),
+                        phase = SessionPhase.WAITING_FOR_PEER,
+                        note = "The hotspot restarted. Reconnect the other device to ${info.ssid}.",
+                    )
+                    return
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "hotspot auto-restart failed", e)
+            }
+        }
+        failRestartable("Hotspot stopped. Tap Restart to share again.")
+    }
+
+    private fun failRestartable(message: String) {
+        if (!_state.value.phase.isActive) return
+        teardown()
+        _state.update { it.copy(phase = SessionPhase.FAILED, error = message, statusMessage = null, speedBps = 0, restartable = true) }
+        job?.cancel()
     }
 
     private class NetChoice(val info: HotspotInfo?, val hosts: List<String>, val lanName: String?, val note: String?)
@@ -448,8 +520,17 @@ class TransferSessionManager(
         var lastBytes = _state.value.doneBytes
         var lastTime = System.currentTimeMillis()
         var speed = 0.0
+        var ticks = 0
         while (scope.isActive && _state.value.phase.isActive) {
             delay(TICK_MS)
+            // Watchdog: if the listening socket died, re-bind on the same port, or fail visibly.
+            if (++ticks % WATCHDOG_TICKS == 0) {
+                val srv = server
+                if (srv != null && !srv.isAlive && !withContext(Dispatchers.IO) { srv.restartIfDead() }) {
+                    failRestartable("Sharing stopped unexpectedly. Tap Restart to share again.")
+                    return
+                }
+            }
             if (liveBytes.isNotEmpty()) {
                 _state.update { st ->
                     st.copy(items = st.items.map { item ->
@@ -487,6 +568,7 @@ class TransferSessionManager(
     private fun teardown() {
         server?.let { s -> runCatching { s.stop() } }
         server = null
+        endpoint = null
         hotspot.stop()
         joiner.leave()
     }
@@ -510,6 +592,7 @@ class TransferSessionManager(
     companion object {
         private const val TAG = "TransferSession"
         private const val TICK_MS = 250L
+        private const val WATCHDOG_TICKS = 8 // every 2 s
         private val VALID_ID = Regex("^[A-Za-z0-9_-]{1,32}$")
         private fun itemId(i: Int) = "f$i"
     }

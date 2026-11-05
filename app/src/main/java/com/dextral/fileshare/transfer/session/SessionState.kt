@@ -58,6 +58,11 @@ data class SessionState(
     /** Bytes per second averaged over the last few seconds. */
     val speedBps: Long = 0,
     val startedAtMs: Long = 0,
+    /**
+     * FAILED because the hotspot or server dropped (not a user error). The UI shows a Restart button
+     * that calls [TransferSessionManager.restart].
+     */
+    val restartable: Boolean = false,
 ) {
     val totalBytes: Long get() = items.sumOf { it.size }
     val doneBytes: Long get() = items.sumOf { it.bytesDone.coerceAtMost(it.size) }

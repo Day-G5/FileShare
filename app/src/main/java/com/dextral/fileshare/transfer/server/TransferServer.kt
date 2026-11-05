@@ -65,6 +65,9 @@ class TransferServer(
         ),
     )
     private val uploadCounter = AtomicInteger(0)
+    private val preferred = preferredPort
+
+    @Volatile
     private var http: Http = Http(preferredPort)
 
     val port: Int get() = http.listeningPort
@@ -79,9 +82,34 @@ class TransferServer(
         }
     }
 
-    fun stop() = http.stop()
+    @Volatile
+    private var stopped = false
+
+    fun stop() {
+        stopped = true
+        http.stop()
+    }
 
     val isAlive: Boolean get() = http.isAlive
+
+    /**
+     * Re-binds after the listening socket died (e.g. the interface went away), keeping the same
+     * port when possible so URLs and QR codes already shown stay valid. No-op after [stop].
+     */
+    @Synchronized
+    fun restartIfDead(): Boolean {
+        if (stopped) return false
+        if (http.isAlive) return true
+        val oldPort = http.listeningPort.takeIf { it > 0 } ?: preferred
+        runCatching { http.stop() }
+        http = Http(oldPort)
+        return try {
+            start()
+            true
+        } catch (e: java.io.IOException) {
+            false
+        }
+    }
 
     private inner class Http(port: Int) : NanoHTTPD(null, port) {
         // Never gzip: it would switch to chunked encoding and break Content-Length/Range resume.

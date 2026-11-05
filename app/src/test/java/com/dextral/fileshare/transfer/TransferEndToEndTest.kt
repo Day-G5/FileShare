@@ -252,6 +252,23 @@ class TransferEndToEndTest {
     }
 
     @Test
+    fun watchdogRestartIsNoOpWhenAliveAndRefusedAfterStop() {
+        assertTrue(server.restartIfDead())
+        val port = server.port
+        assertEquals(200, raw(Protocol.PATH_MANIFEST + "?t=$token").first)
+        server.stop()
+        assertEquals(false, server.restartIfDead())
+        // A fresh server can take the same port right away (no lingering bound socket).
+        val again = TransferServer(token, "x", emptyList(), preferredPort = port)
+        again.start()
+        try {
+            assertEquals(port, again.port)
+        } finally {
+            again.stop()
+        }
+    }
+
+    @Test
     fun doneEndpointNotifiesSender() = runBlocking {
         client().done()
         assertEquals(1, dones.size)

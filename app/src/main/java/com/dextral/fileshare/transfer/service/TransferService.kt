@@ -26,6 +26,47 @@ import kotlinx.coroutines.launch
  */
 class TransferService : LifecycleService() {
     private var lastStartId = 0
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    /**
+     * Keeps Wi-Fi and the CPU awake while a session is active, so Doze / Wi-Fi power save don't
+     * starve the server or let the hotspot idle out while the screen is off.
+     */
+    @Suppress("DEPRECATION")
+    private fun acquireLocks() {
+        if (wifiLock?.isHeld != true) {
+            val wm = applicationContext.getSystemService(android.net.wifi.WifiManager::class.java)
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "FileShare:transfer").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
+        if (wakeLock?.isHeld != true) {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            wakeLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "FileShare:transfer").apply {
+                setReferenceCounted(false)
+                acquire(MAX_WAKE_MS)
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        wifiLock?.let { if (it.isHeld) it.release() }
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wifiLock = null
+        wakeLock = null
+    }
+
+    override fun onDestroy() {
+        releaseLocks()
+        super.onDestroy()
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -35,10 +76,12 @@ class TransferService : LifecycleService() {
         lifecycleScope.launch {
             manager.state.collectLatest { s ->
                 if (!s.phase.isActive) {
+                    releaseLocks()
                     ServiceCompat.stopForeground(this@TransferService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     // Only stop if no newer start request arrived (a new session may already be starting).
                     stopSelf(lastStartId)
                 } else {
+                    acquireLocks()
                     getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(s))
                 }
             }
@@ -105,6 +148,7 @@ class TransferService : LifecycleService() {
     companion object {
         private const val CHANNEL_ID = "transfers"
         private const val NOTIFICATION_ID = 42
+        private const val MAX_WAKE_MS = 6 * 60 * 60 * 1000L // safety cap; released as soon as the session ends
         private const val ACTION_STOP = "com.dextral.fileshare.STOP"
 
         fun start(context: Context) {
