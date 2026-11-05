@@ -11,11 +11,26 @@ import com.dextral.fileshare.ui.history.HistoryScreen
 import com.dextral.fileshare.ui.home.HomeScreen
 import com.dextral.fileshare.ui.common.findActivity
 import com.dextral.fileshare.ui.picker.PickerScreen
+import com.dextral.fileshare.ui.pc.PcShareScreen
+import com.dextral.fileshare.R
+import com.dextral.fileshare.transfer.session.SessionRole
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.res.stringResource
+import kotlinx.coroutines.launch
 import com.dextral.fileshare.ui.picker.PickerViewModel
 import com.dextral.fileshare.ui.session.SessionKind
 import com.dextral.fileshare.ui.session.SessionScreen
 import androidx.activity.ComponentActivity
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNav(container: AppContainer) {
     val nav = rememberNavController()
@@ -27,9 +42,13 @@ fun AppNav(container: AppContainer) {
         nav.navigate("home") { popUpTo("home") { inclusive = true } }
     }
 
+    fun resume() {
+        nav.navigate(if (sm.state.value.role == SessionRole.PC_SHARE) "pc" else "session")
+    }
+
     // If a session is already active, any entry point returns to it instead of starting another.
     fun start(route: String) {
-        if (sm.state.value.phase.isActive) nav.navigate("session") else {
+        if (sm.state.value.phase.isActive) resume() else {
             sm.reset()
             picker.clear()
             nav.navigate(route)
@@ -42,19 +61,26 @@ fun AppNav(container: AppContainer) {
                 container,
                 onSend = { start("picker/send") },
                 onReceive = { start("receive") },
-                onPcShare = { start("picker/pc") },
+                onPcShare = { start("pc") },
                 onHistory = { nav.navigate("history") },
-                onResume = { nav.navigate("session") },
+                onResume = ::resume,
             )
         }
-        composable("picker/{mode}") { entry ->
-            val pc = entry.arguments?.getString("mode") == "pc"
-            PickerScreen(picker, pc, onBack = { nav.popBackStack() }, onSend = {
-                nav.navigate(if (pc) "pc" else "send") { popUpTo("home") }
-            })
+        composable("picker/send") {
+            val scope = rememberCoroutineScope()
+            PickerScreen(
+                picker,
+                topBar = {
+                    TopAppBar(
+                        title = { Text(stringResource(R.string.send)) },
+                        navigationIcon = { IconButton(onClick = { nav.popBackStack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
+                    )
+                },
+                onSend = { scope.launch { picker.buildSources(); nav.navigate("send") { popUpTo("home") } } },
+            )
         }
         composable("send") { SessionScreen(SessionKind.SEND, container, picker, ::home) }
-        composable("pc") { SessionScreen(SessionKind.PC_SHARE, container, picker, ::home) }
+        composable("pc") { PcShareScreen(container, picker, ::home) }
         composable("receive") { SessionScreen(SessionKind.RECEIVE, container, picker, ::home) }
         composable("session") { SessionScreen(SessionKind.RESUME, container, picker, ::home) }
         composable("history") { HistoryScreen(container) { nav.popBackStack() } }

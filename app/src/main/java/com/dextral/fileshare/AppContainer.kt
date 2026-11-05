@@ -19,6 +19,10 @@ class AppContainer(context: Context) {
 
     val sessionManager: TransferSessionManager = TransferSessionManager(appContext) { historySink }
 
+    val mediaRepository by lazy { com.dextral.fileshare.media.MediaRepository(appContext) }
+    val folderRepository by lazy { com.dextral.fileshare.media.FolderRepository(appContext) }
+    val thumbnails by lazy { com.dextral.fileshare.media.ThumbnailLoader(appContext) }
+
     val billingManager: BillingManager by lazy { BillingManager(appContext) }
     val adsManager: AdsManager by lazy { AdsManager(appContext) { billingManager.adsRemoved.value } }
 }

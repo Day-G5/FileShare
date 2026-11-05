@@ -1,33 +1,45 @@
 package com.dextral.fileshare.ui.picker
 
 import android.app.Application
-import android.content.ContentUris
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
+import com.dextral.fileshare.FileShareApp
+import com.dextral.fileshare.media.FolderEntry
+import com.dextral.fileshare.media.GrantedFolder
+import com.dextral.fileshare.media.MediaEntry
+import com.dextral.fileshare.media.MediaKind
+import com.dextral.fileshare.media.MediaQuery
+import com.dextral.fileshare.media.MediaRow
+import com.dextral.fileshare.media.MediaSources
+import com.dextral.fileshare.media.SourceKey
 import com.dextral.fileshare.transfer.server.ShareSource
 import com.dextral.fileshare.transfer.session.ShareSources
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class PickKind { PHOTO, VIDEO, DOC, FILE }
-
-data class PickItem(val key: String, val title: String, val subtitle: String?, val size: Long, val uri: Uri)
+class PickItem(val key: String, val title: String, val size: Long, val uri: Uri)
 
 class AppItem(
     val pkg: String,
@@ -40,91 +52,140 @@ class AppItem(
     val key get() = "app:$pkg"
 }
 
+/** Something the user ticked. The object is kept so no re-query is needed to build the ShareSource. */
+sealed interface Sel {
+    val key: String
+    val size: Long
+
+    class Media(val entry: MediaEntry) : Sel { override val key get() = entry.key; override val size get() = entry.size }
+    class Folder(val entry: FolderEntry) : Sel { override val key get() = entry.key; override val size get() = entry.size }
+    class App(val item: AppItem) : Sel { override val key get() = item.key; override val size get() = item.size }
+    class Picked(val item: PickItem) : Sel { override val key get() = item.key; override val size get() = item.size }
+}
+
 data class SelectionSummary(val count: Int = 0, val bytes: Long = 0)
 
+/** Drill-down state of the Files tab. [path] holds the directories entered below [root]. */
+data class BrowseState(val root: GrantedFolder, val path: List<FolderEntry> = emptyList())
+
 /** Activity-scoped: holds the selection across tabs and hands the built sources to the send screen. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PickerViewModel(app: Application) : AndroidViewModel(app) {
-    private val ctx = app
+    private val container = (app as FileShareApp).container
+    private val mediaRepo get() = container.mediaRepository
+    private val folderRepo get() = container.folderRepository
 
     val apps = MutableStateFlow<List<AppItem>?>(null)
-    val music = MutableStateFlow<List<PickItem>?>(null)
-    val picked = MutableStateFlow<Map<PickKind, List<PickItem>>>(emptyMap())
-    val selected = MutableStateFlow<Set<String>>(emptySet())
+    val pickedFiles = MutableStateFlow<List<PickItem>>(emptyList())
+    val selection = MutableStateFlow<Map<String, Sel>>(emptyMap())
+    val browse = MutableStateFlow<BrowseState?>(null)
 
     var pendingSources: List<ShareSource> = emptyList()
         private set
 
-    val summary: StateFlow<SelectionSummary> = combine(apps, music, picked, selected) { a, m, p, sel ->
-        val sizes = HashMap<String, Long>()
-        a?.forEach { sizes[it.key] = it.size }
-        m?.forEach { sizes[it.key] = it.size }
-        p.values.flatten().forEach { sizes[it.key] = it.size }
-        SelectionSummary(sel.size, sel.sumOf { sizes[it] ?: 0L })
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, SelectionSummary())
+    val summary: StateFlow<SelectionSummary> = selection
+        .map { SelectionSummary(it.size, it.values.sumOf { s -> s.size }) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SelectionSummary())
 
-    fun toggle(key: String) {
-        selected.value = selected.value.let { if (key in it) it - key else it + key }
+    // ------------------------------------------------------------------ media queries
+
+    private val queries = MediaKind.entries.associateWith { MutableStateFlow(MediaQuery(it)) }
+    private val refreshTicks = MediaKind.entries.associateWith { MutableStateFlow(0) }
+    private val pagers = HashMap<MediaKind, Flow<PagingData<MediaRow>>>()
+    val sourceChips = MutableStateFlow<Map<MediaKind, List<Pair<SourceKey, Int>>>>(emptyMap())
+
+    fun query(kind: MediaKind): StateFlow<MediaQuery> = queries.getValue(kind)
+
+    fun updateQuery(kind: MediaKind, change: (MediaQuery) -> MediaQuery) = queries.getValue(kind).update(change)
+
+    /** One cached pager per tab; it restarts whenever the query or the refresh tick changes. */
+    fun pager(kind: MediaKind): Flow<PagingData<MediaRow>> = pagers.getOrPut(kind) {
+        combine(queries.getValue(kind), refreshTicks.getValue(kind)) { q, _ -> q }
+            .flatMapLatest { mediaRepo.pager(it) }
+            .cachedIn(viewModelScope)
     }
+
+    /** Re-run the query and the source counts (after a permission change). */
+    fun refresh(kind: MediaKind) {
+        refreshTicks.getValue(kind).update { it + 1 }
+        loadSources(kind, force = true)
+    }
+
+    fun loadSources(kind: MediaKind, force: Boolean = false) {
+        if (!force && sourceChips.value.containsKey(kind)) return
+        viewModelScope.launch {
+            val counts = runCatching { mediaRepo.sourceCounts(kind) }.getOrDefault(emptyMap())
+            sourceChips.update { it + (kind to MediaSources.chips(counts)) }
+        }
+    }
+
+    // ------------------------------------------------------------------ selection
+
+    fun toggle(sel: Sel) {
+        selection.update { if (sel.key in it) it - sel.key else it + (sel.key to sel) }
+    }
+
+    fun clearSelection() {
+        selection.value = emptyMap()
+    }
+
+    fun clear() {
+        clearSelection()
+        pickedFiles.value = emptyList()
+        browse.value = null
+        pendingSources = emptyList()
+    }
+
+    // ------------------------------------------------------------------ apps / picked files
 
     fun loadApps() {
         if (apps.value != null) return
         viewModelScope.launch(Dispatchers.IO) { apps.value = queryApps() }
     }
 
-    fun loadMusic() {
-        if (music.value != null) return
-        viewModelScope.launch(Dispatchers.IO) { music.value = queryMusic() }
-    }
-
-    fun addPicked(kind: PickKind, uris: List<Uri>) {
+    fun addPicked(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val items = uris.mapNotNull { describe(kind, it) }
-            val existing = picked.value[kind].orEmpty()
+            val items = uris.mapNotNull { describe(it) }
+            val existing = pickedFiles.value
             val fresh = items.filter { n -> existing.none { it.key == n.key } }
-            picked.value = picked.value + (kind to existing + fresh)
-            selected.value = selected.value + fresh.map { it.key }
+            pickedFiles.value = existing + fresh
+            selection.update { cur -> cur + fresh.associate { it.key to Sel.Picked(it) } }
         }
     }
 
-    fun removePicked(kind: PickKind, key: String) {
-        picked.value = picked.value + (kind to picked.value[kind].orEmpty().filter { it.key != key })
-        selected.value = selected.value - key
-    }
-
-    fun clear() {
-        picked.value = emptyMap()
-        selected.value = emptySet()
-        pendingSources = emptyList()
-    }
+    // ------------------------------------------------------------------ building sources
 
     /** Builds the sources for the current selection (off the main thread). */
-    suspend fun buildSources() {
-        val sel = selected.value
-        val appList = apps.value.orEmpty()
-        val uriItems = (music.value.orEmpty() + picked.value.values.flatten())
-        pendingSources = withContext(Dispatchers.IO) {
-            val out = ArrayList<ShareSource>()
-            appList.filter { it.key in sel }.forEach { a ->
-                val safe = a.label.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                if (a.splits.isEmpty()) {
-                    ShareSources.fromApk(a.sourceDir, "$safe.apk")?.let(out::add)
-                } else {
-                    ShareSources.fromApk(a.sourceDir, "$safe-base.apk", a.label)?.let(out::add)
-                    a.splits.forEach { s -> ShareSources.fromApk(s, "$safe-${File(s).name}", a.label)?.let(out::add) }
+    suspend fun buildSources(): List<ShareSource> {
+        val chosen = selection.value.values.toList()
+        val ctx = getApplication<Application>()
+        val out = withContext(Dispatchers.IO) {
+            val list = ArrayList<ShareSource>()
+            for (s in chosen) when (s) {
+                is Sel.Media -> list += mediaRepo.toShareSource(ctx, s.entry)
+                is Sel.Folder -> list += folderRepo.toShareSource(s.entry)
+                is Sel.Picked -> ShareSources.fromUri(ctx, s.item.uri, s.item.title)?.let(list::add)
+                is Sel.App -> {
+                    val a = s.item
+                    val safe = a.label.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    if (a.splits.isEmpty()) {
+                        ShareSources.fromApk(a.sourceDir, "$safe.apk")?.let(list::add)
+                    } else {
+                        ShareSources.fromApk(a.sourceDir, "$safe-base.apk", a.label)?.let(list::add)
+                        a.splits.forEach { p -> ShareSources.fromApk(p, "$safe-${File(p).name}", a.label)?.let(list::add) }
+                    }
                 }
             }
-            uriItems.filter { it.key in sel }.forEach { i ->
-                ShareSources.fromUri(ctx, i.uri, i.title)?.let(out::add)
-            }
-            out
+            list
         }
+        pendingSources = out
+        return out
     }
 
-    private fun describe(kind: PickKind, uri: Uri): PickItem? {
-        if (kind == PickKind.DOC || kind == PickKind.FILE) {
-            runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        }
+    private fun describe(uri: Uri): PickItem? {
+        val ctx = getApplication<Application>()
+        runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         var name = "file"
         var size = -1L
         runCatching {
@@ -136,11 +197,12 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (size < 0) size = runCatching { ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull() ?: return null
-        return PickItem("uri:$uri", name, ctx.contentResolver.getType(uri), size, uri)
+        return PickItem("uri:$uri", name, size, uri)
     }
 
     @Suppress("DEPRECATION")
     private fun queryApps(): List<AppItem> {
+        val ctx = getApplication<Application>()
         val pm = ctx.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -161,23 +223,5 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
             out += AppItem(info.packageName, r.loadLabel(pm).toString(), size, icon, info.sourceDir, splits)
         }
         return out.sortedBy { it.label.lowercase() }
-    }
-
-    private fun queryMusic(): List<PickItem> {
-        val out = ArrayList<PickItem>()
-        val base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        runCatching {
-            ctx.contentResolver.query(
-                base,
-                arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.SIZE),
-                "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE",
-            )?.use { c ->
-                while (c.moveToNext()) {
-                    val uri = ContentUris.withAppendedId(base, c.getLong(0))
-                    out += PickItem("audio:${c.getLong(0)}", c.getString(1) ?: "audio", c.getString(2), c.getLong(3), uri)
-                }
-            }
-        }
-        return out
     }
 }

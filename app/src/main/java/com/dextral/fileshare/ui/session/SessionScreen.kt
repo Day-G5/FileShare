@@ -375,7 +375,7 @@ private fun ProgressContent(state: SessionState, onStop: () -> Unit, onDone: () 
 }
 
 @Composable
-private fun ItemRow(item: TransferItemState, onOpen: () -> Unit) {
+internal fun ItemRow(item: TransferItemState, onOpen: () -> Unit) {
     val openable = item.incoming && item.status == ItemStatus.DONE && item.savedUri != null
     ListItem(
         modifier = if (openable) Modifier.clickable(onClick = onOpen) else Modifier,
