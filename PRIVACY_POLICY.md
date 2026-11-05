@@ -58,7 +58,7 @@ FileShare asks for the following permissions. Each one is used only for the purp
 | Internet | To communicate on the local network and to load ads. |
 | Billing | To process the "Remove ads" purchase. |
 
-FileShare does not request access to all files on your device, and it does not request access to your photos or videos directly. Photos and videos are chosen through the Android system photo picker, and documents through the system file picker.
+FileShare asks for access to your photos, videos and music so it can show them in its picker; on Android 14 and later you can allow only selected photos. It does not request access to all files on your device: documents of other apps are visible only in folders you choose in the Android folder picker, and you can remove that access at any time. Files are read only to send the ones you select, directly to your other device.
 
 ## 7. Data security
 

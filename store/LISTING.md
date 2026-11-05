@@ -20,7 +20,7 @@ Everything stays between your devices. Files travel directly from phone to phone
 
 WHAT YOU CAN SHARE
 
-- Photos and videos, picked with the Android system photo picker
+- Photos and videos in a fast gallery grid, filtered by date or source (Camera, WhatsApp, Screenshots and more)
 - Music from your device's media library
 - Documents and other files, picked with the system file picker
 - Installed apps (APK files). Apps that use split APKs are sent as several files.

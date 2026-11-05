@@ -67,8 +67,9 @@ Justification text (for the Foreground service declaration form):
 
 ### Permissions declarations
 
-- Declared and used: nearby Wi-Fi devices (Android 13+), location (Android 8 to 12, for hotspots only; the app never reads location), camera (QR scanning), notifications, audio read (for the Music tab, via the media library), Wi-Fi state and change, foreground service, internet, billing.
-- Not used, and must not be declared: READ_MEDIA_IMAGES, READ_MEDIA_VIDEO (photos and videos use the system photo picker), MANAGE_EXTERNAL_STORAGE ("All files access" is not requested), QUERY_ALL_PACKAGES (installed apps are chosen through the app's own selection, not a full package list; re-check if the implementation changes).
+- Declared and used: nearby Wi-Fi devices (Android 13+), location (Android 8 to 12, for hotspots only; the app never reads location), camera (QR scanning), notifications, photos and videos read (READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_VISUAL_USER_SELECTED), audio read (READ_MEDIA_AUDIO), storage read on Android 12 and below (READ_EXTERNAL_STORAGE), local network (Android 17+), Wi-Fi state and change, wake lock, foreground service, internet, billing.
+- **Photo and video permissions declaration (Play Console → App content → Photo and video permissions):** FileShare's core function is transferring the user's files, most often photos and videos, to another phone or a computer. The Photos and Videos tabs show the device gallery in a grid, with date and source filters (Camera, WhatsApp, Screenshots and others) and multi-select across tabs, so the user can send many items quickly and repeatedly. The one-time system photo picker can't provide that browsing and filtering. Files are read only when the user selects them for sending, are sent directly over the local network, and are never uploaded to a server. Android 14+ partial access ("Select photos") is supported.
+- Not used: MANAGE_EXTERNAL_STORAGE ("All files access" is not requested; other apps' documents are reached only through folders the user picks in the system folder picker), QUERY_ALL_PACKAGES (installed apps are listed through a `<queries>` launcher intent), REQUEST_INSTALL_PACKAGES.
 - Check the manifest before submission. If any of the "not used" permissions are present, remove them or justify them.
 
 ### Store listing requirements

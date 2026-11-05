@@ -86,7 +86,20 @@ license-tester account on an internal testing track.
 
 ## Play Console notes
 - Foreground service type `connectedDevice` (Wi-Fi transfer to another device) — declaration text in `store/DATA_SAFETY.md`.
-- No `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES`, `READ_MEDIA_IMAGES/VIDEO` or `REQUEST_INSTALL_PACKAGES`.
+- **Photo and video permissions declaration required:** the app declares `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO`
+  (plus `READ_MEDIA_VISUAL_USER_SELECTED` for Android 14 partial access). Justification text for Play Console →
+  App content → Photo and video permissions is in `store/DATA_SAFETY.md` (file transfer is the core function; the
+  picker needs gallery browsing with date/source filters and multi-select, which the one-time photo picker can't do).
+  If Play rejects it, fall back to the system photo picker for those two tabs.
+- No `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES` or `REQUEST_INSTALL_PACKAGES`. Other apps' documents
+  (WhatsApp, Telegram, Download sub-folders) come from folders the user grants via the system folder picker.
+
+### Picker limitations (Android rules, not bugs)
+- Android 11+: apps can't see other apps' non-media files (PDFs, ZIPs…) through MediaStore. The Docs tab shows
+  what MediaStore exposes; everything else needs a granted folder.
+- The system folder picker refuses the storage root, the `Download` root and `Android/data|obb` on Android 11+.
+  Sub-folders such as `Download/Telegram` or `Android/media/com.whatsapp/...` work.
+- Date filters use the date a file was added to the device (`DATE_ADDED`), not when a photo was taken.
 - Listing copy: `store/LISTING.md`; privacy policy: `PRIVACY_POLICY.md` (host it at a public URL); design briefs: `store/DESIGN_BRIEFS.md`.
 
 Architecture: `docs/ARCHITECTURE.md`.
