@@ -53,6 +53,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dextral.fileshare.AppContainer
 import com.dextral.fileshare.R
+import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.dextral.fileshare.transfer.net.NetworkMode
 import com.dextral.fileshare.transfer.session.ItemStatus
 import com.dextral.fileshare.transfer.session.SessionPhase
 import com.dextral.fileshare.transfer.session.SessionRole
@@ -131,12 +136,50 @@ fun SessionScreen(kind: SessionKind, container: AppContainer, picker: PickerView
                     needLocationServices = true,
                     rationale = stringResource(if (Build.VERSION.SDK_INT >= 33) R.string.perm_send_rationale else R.string.perm_send_rationale_legacy),
                 ) {
-                    LaunchedEffect(Unit) {
-                        if (sm.state.value.phase == SessionPhase.IDLE) {
-                            if (kind == SessionKind.SEND) sm.startSend(picker.pendingSources) else sm.startPcShare(picker.pendingSources)
+                    val wifi = remember { sm.currentWifi() }
+                    var started by remember { mutableStateOf(false) }
+                    var useWifi by remember { mutableStateOf(true) }
+                    fun begin(mode: NetworkMode?) {
+                        started = true
+                        if (kind == SessionKind.SEND) sm.startSend(picker.pendingSources, mode) else sm.startPcShare(picker.pendingSources, mode)
+                    }
+                    if (!wifi.connected) {
+                        LaunchedEffect(Unit) {
+                            if (sm.state.value.phase == SessionPhase.IDLE) begin(null)
                         }
                     }
-                    SessionBody(state, onStop = { confirmStop = true }, onDone = ::finish)
+                    if (wifi.connected && !started && state.phase == SessionPhase.IDLE) {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) {
+                            Card(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(8.dp)) {
+                                    Row(Modifier.fillMaxWidth().clickable { useWifi = true }, verticalAlignment = Alignment.CenterVertically) {
+                                        RadioButton(selected = useWifi, onClick = { useWifi = true })
+                                        Text(
+                                            if (wifi.name.isNullOrBlank()) stringResource(R.string.net_use_wifi_unnamed)
+                                            else stringResource(R.string.net_use_wifi, wifi.name!!)
+                                        )
+                                    }
+                                    Row(Modifier.fillMaxWidth().clickable { useWifi = false }, verticalAlignment = Alignment.CenterVertically) {
+                                        RadioButton(selected = !useWifi, onClick = { useWifi = false })
+                                        Text(stringResource(R.string.net_create_hotspot))
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                stringResource(R.string.net_isolation_hint),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.height(20.dp))
+                            Button(
+                                onClick = { begin(if (useWifi) NetworkMode.WIFI else NetworkMode.HOTSPOT) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.start)) }
+                        }
+                    } else {
+                        SessionBody(state, onStop = { confirmStop = true }, onDone = ::finish, onRestart = { sm.restart() })
+                    }
                 }
                 SessionKind.RECEIVE -> {
                     val perms = buildList {
@@ -210,7 +253,7 @@ private fun ScanContent(startReceive: (String) -> Boolean) {
 }
 
 @Composable
-private fun SessionBody(state: SessionState, onStop: () -> Unit, onDone: () -> Unit) {
+private fun SessionBody(state: SessionState, onStop: () -> Unit, onDone: () -> Unit, onRestart: (() -> Unit)? = null) {
     when (state.phase) {
         SessionPhase.IDLE, SessionPhase.PREPARING, SessionPhase.CONNECTING -> Column(
             Modifier.fillMaxSize().padding(24.dp),
@@ -224,7 +267,7 @@ private fun SessionBody(state: SessionState, onStop: () -> Unit, onDone: () -> U
             if (state.phase.isActive) OutlinedButton(onClick = onStop) { Text(stringResource(R.string.action_stop)) }
         }
         SessionPhase.WAITING_FOR_PEER -> WaitingContent(state, onStop)
-        else -> ProgressContent(state, onStop, onDone)
+        else -> ProgressContent(state, onStop, onDone, onRestart)
     }
 }
 
@@ -239,17 +282,31 @@ private fun WaitingContent(state: SessionState, onStop: () -> Unit) {
         if (pc && state.pcUrl != null) {
             Text(stringResource(R.string.pc_open_url), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
-            Text(
-                state.pcUrl, style = MaterialTheme.typography.titleLarge, fontFamily = FontFamily.Monospace,
-                color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center,
-            )
+            SelectionContainer {
+                Text(
+                    state.pcUrl, style = MaterialTheme.typography.headlineMedium, fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.primary, textAlign = TextAlign.Center,
+                )
+            }
             TextButton(onClick = { copyToClipboard(context, "URL", state.pcUrl) }) {
                 Icon(Icons.Filled.ContentCopy, null, Modifier.size(18.dp))
                 Spacer(Modifier.size(8.dp))
                 Text(stringResource(R.string.copy))
             }
+            state.pin?.let { pin ->
+                Text(stringResource(R.string.pin_label), style = MaterialTheme.typography.labelLarge)
+                Text(
+                    pin, fontSize = 40.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
+                    letterSpacing = 12.sp, textAlign = TextAlign.Center,
+                )
+            }
             Spacer(Modifier.height(8.dp))
-            QrImage(state.pcUrl)
+            Text(
+                stringResource(R.string.pc_pin_hint), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(12.dp))
+            QrImage(state.qrContent ?: state.pcUrl)
         } else {
             Text(stringResource(R.string.send_scan_hint), style = MaterialTheme.typography.titleMedium, textAlign = TextAlign.Center)
             Spacer(Modifier.height(16.dp))
@@ -277,7 +334,7 @@ private fun WaitingContent(state: SessionState, onStop: () -> Unit) {
 }
 
 @Composable
-private fun ProgressContent(state: SessionState, onStop: () -> Unit, onDone: () -> Unit) {
+private fun ProgressContent(state: SessionState, onStop: () -> Unit, onDone: () -> Unit, onRestart: (() -> Unit)? = null) {
     val context = LocalContext.current
     val terminal = state.phase.isTerminal
     Column(Modifier.fillMaxSize()) {
@@ -306,7 +363,12 @@ private fun ProgressContent(state: SessionState, onStop: () -> Unit, onDone: () 
             items(state.items, key = { it.id }) { ItemRow(it) { openSaved(context, it.savedUri!!, it.mime, it.name) } }
         }
         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-            if (terminal) Button(onClick = onDone) { Text(stringResource(R.string.done)) }
+            if (terminal && state.phase == SessionPhase.FAILED && state.restartable && onRestart != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = onRestart) { Text(stringResource(R.string.restart)) }
+                    OutlinedButton(onClick = onDone) { Text(stringResource(R.string.done)) }
+                }
+            } else if (terminal) Button(onClick = onDone) { Text(stringResource(R.string.done)) }
             else OutlinedButton(onClick = onStop) { Text(stringResource(R.string.action_stop)) }
         }
     }

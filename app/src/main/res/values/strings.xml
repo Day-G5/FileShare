@@ -24,6 +24,14 @@
     <string name="return_to_transfer">Tap to return to it</string>
     <string name="back">Back</string>
     <string name="done">Done</string>
+    <string name="restart">Restart</string>
+    <string name="start">Start</string>
+    <string name="net_use_wifi">Use current Wi-Fi (%1$s)</string>
+    <string name="net_use_wifi_unnamed">Use current Wi-Fi</string>
+    <string name="net_create_hotspot">Create hotspot</string>
+    <string name="net_isolation_hint">Some routers block devices from seeing each other. If the other device can\'t connect, use Create hotspot.</string>
+    <string name="pin_label">PIN</string>
+    <string name="pc_pin_hint">Type the address into your computer\'s browser, then enter the PIN. Or scan the QR code with the computer\'s camera/phone to skip the PIN.</string>
     <string name="cancel">Cancel</string>
     <string name="clear">Clear</string>
     <string name="copy">Copy</string>
