@@ -35,7 +35,11 @@
     <!-- Keep CPU/Wi-Fi awake only while a transfer session is active. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
-    <!-- Music tab (MediaStore audio). Photos/Videos use the system photo picker: no permission. -->
+    <!-- Picker tabs browse the device's media directly (file transfer is the app's core function;
+         see README "Play permission declaration"). 14+ partial access supported. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
