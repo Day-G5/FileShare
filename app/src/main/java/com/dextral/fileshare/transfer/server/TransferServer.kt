@@ -6,7 +6,9 @@ import com.dextral.fileshare.transfer.protocol.ManifestItem
 import com.dextral.fileshare.transfer.protocol.Protocol
 import com.dextral.fileshare.transfer.protocol.RangeResult
 import com.dextral.fileshare.transfer.protocol.RangeSpec
+import com.dextral.fileshare.transfer.protocol.PinGate
 import com.dextral.fileshare.transfer.protocol.Tokens
+import java.util.concurrent.ConcurrentHashMap
 import fi.iki.elonen.NanoHTTPD
 import java.io.FilterInputStream
 import java.io.IOException
@@ -52,6 +54,8 @@ class TransferServer(
     private val uploadHandler: UploadHandler? = null,
     private val webPage: (() -> ByteArray)? = null,
     preferredPort: Int = Protocol.DEFAULT_PORT,
+    /** Short numeric PIN for browsers (PC share). Null disables PIN login. */
+    pin: String? = null,
 ) {
     private val itemsById = items.associateBy { it.id }
     private val manifestJson: String = Protocol.json.encodeToString(
@@ -72,13 +76,63 @@ class TransferServer(
 
     val port: Int get() = http.listeningPort
 
+    /** Binds the preferred port (8080 by default), then the next few, then any free port. */
     fun start() {
-        try {
-            http.start(SOCKET_TIMEOUT_MS, true)
-        } catch (e: BindException) {
-            // Preferred port busy: let the OS pick one.
-            http = Http(0)
-            http.start(SOCKET_TIMEOUT_MS, true)
+        val first = http.configuredPort
+        val candidates = if (first == 0) listOf(0) else (0 until PORT_FALLBACKS).map { first + it } + 0
+        var last: java.io.IOException? = null
+        for (p in candidates) {
+            if (p != http.configuredPort) http = Http(p)
+            try {
+                http.start(SOCKET_TIMEOUT_MS, true)
+                return
+            } catch (e: BindException) {
+                last = e
+            }
+        }
+        throw last ?: BindException("No free port")
+    }
+
+    // ---- browser auth: short PIN -> session cookie (QR / phone clients use the full token) ----
+
+    private val pinGate: PinGate? = pin?.let { PinGate(it) }
+    private val cookieSessions: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    private fun isAuthorized(session: NanoHTTPD.IHTTPSession): Boolean {
+        val provided = session.headers[Protocol.TOKEN_HEADER.lowercase()]
+            ?: session.parameters[Protocol.TOKEN_PARAM]?.firstOrNull()
+        if (Tokens.matches(token, provided)) return true
+        val cookie = cookieValue(session.headers["cookie"], Protocol.SESSION_COOKIE) ?: return false
+        return cookieSessions.contains(cookie)
+    }
+
+    private fun newCookieSession(): String {
+        val id = Tokens.generate(32)
+        cookieSessions += id
+        return "${Protocol.SESSION_COOKIE}=$id; Path=/; HttpOnly; SameSite=Strict"
+    }
+
+    private fun serveLogin(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
+        val gate = pinGate ?: return json(NanoHTTPD.Response.Status.FORBIDDEN, """{"error":"disabled"}""")
+        val len = session.headers["content-length"]?.toIntOrNull()?.coerceIn(0, 512) ?: 0
+        val body = ByteArray(len).also { b ->
+            var off = 0
+            while (off < len) {
+                val n = session.inputStream.read(b, off, len - off)
+                if (n < 0) break
+                off += n
+            }
+        }.toString(Charsets.UTF_8)
+        val pin = Regex(""""pin"\s*:\s*"?(\d{1,12})"?""").find(body)?.groupValues?.get(1)
+            ?: Regex("""(?:^|&)pin=(\d{1,12})""").find(body)?.groupValues?.get(1)
+        return when (val r = gate.attempt(session.remoteIpAddress.orEmpty(), pin)) {
+            PinGate.Result.Ok -> json(NanoHTTPD.Response.Status.OK, """{"ok":true}""").also { it.addHeader("Set-Cookie", newCookieSession()) }
+            is PinGate.Result.Wrong -> json(NanoHTTPD.Response.Status.UNAUTHORIZED, """{"error":"wrong_pin","attemptsLeft":${r.attemptsLeft}}""")
+            is PinGate.Result.Locked -> {
+                val sec = (r.retryAfterMs + 999) / 1000
+                json(TOO_MANY_REQUESTS, """{"error":"locked","retryAfterSec":$sec}""").also { it.addHeader("Retry-After", sec.toString()) }
+            }
+            PinGate.Result.Disabled -> json(NanoHTTPD.Response.Status.FORBIDDEN, """{"error":"disabled"}""")
         }
     }
 
@@ -111,7 +165,7 @@ class TransferServer(
         }
     }
 
-    private inner class Http(port: Int) : NanoHTTPD(null, port) {
+    private inner class Http(val configuredPort: Int) : NanoHTTPD(null, configuredPort) {
         // Never gzip: it would switch to chunked encoding and break Content-Length/Range resume.
         override fun useGzipWhenAccepted(r: Response): Boolean = false
 
@@ -129,16 +183,23 @@ class TransferServer(
     }
 
     private fun route(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
-        val provided = session.headers[Protocol.TOKEN_HEADER.lowercase()]
-            ?: session.parameters[Protocol.TOKEN_PARAM]?.firstOrNull()
-        if (!Tokens.matches(token, provided)) {
-            // Drain any body so a rejected upload doesn't wedge the connection.
-            return text(NanoHTTPD.Response.Status.UNAUTHORIZED, "Missing or invalid token").also { it.closeConnection(true) }
-        }
         val uri = session.uri ?: "/"
         val method = session.method
+        val isPage = method == NanoHTTPD.Method.GET && (uri == Protocol.PATH_ROOT || uri == "/index.html")
+        // The page itself holds no data, so it's public when PIN login is on; it asks for the PIN.
+        if (isPage && pinGate != null) {
+            return servePage().also { resp ->
+                // Opened via the QR (?t=token): log the browser in straight away, no PIN needed.
+                val t = session.parameters[Protocol.TOKEN_PARAM]?.firstOrNull()
+                if (Tokens.matches(token, t)) resp.addHeader("Set-Cookie", newCookieSession())
+            }
+        }
+        if (method == NanoHTTPD.Method.POST && uri == Protocol.PATH_LOGIN) return serveLogin(session)
+        if (!isAuthorized(session)) {
+            return text(NanoHTTPD.Response.Status.UNAUTHORIZED, "Missing or invalid token").also { it.closeConnection(true) }
+        }
         return when {
-            method == NanoHTTPD.Method.GET && (uri == Protocol.PATH_ROOT || uri == "/index.html") -> servePage()
+            isPage -> servePage()
             method == NanoHTTPD.Method.GET && uri == Protocol.PATH_MANIFEST -> {
                 listener.onManifestRequested(session.remoteIpAddress.orEmpty())
                 NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "application/json", manifestJson)
@@ -282,6 +343,18 @@ class TransferServer(
 
     companion object {
         const val SOCKET_TIMEOUT_MS = 30_000
+        private const val PORT_FALLBACKS = 10
+
+        private val TOO_MANY_REQUESTS = object : NanoHTTPD.Response.IStatus {
+            override fun getDescription() = "429 Too Many Requests"
+            override fun getRequestStatus() = 429
+        }
+
+        private fun json(status: NanoHTTPD.Response.IStatus, body: String) =
+            NanoHTTPD.newFixedLengthResponse(status, "application/json", body).noCache()
+
+        fun cookieValue(header: String?, name: String): String? =
+            header?.split(';')?.map { it.trim() }?.firstOrNull { it.startsWith("$name=") }?.substringAfter('=')
 
         private fun text(status: NanoHTTPD.Response.Status, msg: String) =
             NanoHTTPD.newFixedLengthResponse(status, NanoHTTPD.MIME_PLAINTEXT, msg)

@@ -34,6 +34,15 @@
 <body>
 <header><h1>FileShare</h1><p id="sender">Connected to your phone over the local network</p></header>
 <main>
+  <section id="pinSection" hidden>
+    <h2>Enter the PIN shown on your phone</h2>
+    <form id="pinForm" autocomplete="off">
+      <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="6-digit PIN"
+        style="font:inherit;font-size:22px;letter-spacing:6px;padding:8px 12px;width:11ch;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text)">
+      <button type="submit">Connect</button>
+    </form>
+    <p id="pinMsg" class="err"></p>
+  </section>
   <section>
     <h2>Download from phone</h2>
     <ul id="files"><li class="empty">Loading…</li></ul>
@@ -51,11 +60,34 @@
 (function () {
   var token = new URLSearchParams(location.search).get('t') || '';
   var q = 't=' + encodeURIComponent(token);
+  // Opened from the QR: the server already set a session cookie; hide the token from the address bar.
+  if (token && history.replaceState) history.replaceState(null, '', '/');
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function fmt(n) { var u = ['B','KB','MB','GB','TB'], i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; }
 
-  fetch('/api/manifest?' + q, { cache: 'no-store' }).then(function (r) {
-    if (!r.ok) throw new Error(r.status === 401 ? 'This link has expired. Scan the QR again.' : 'HTTP ' + r.status);
+  function showPin(msg) {
+    var s = document.getElementById('pinSection'); s.hidden = false;
+    document.getElementById('pinMsg').textContent = msg || '';
+    document.getElementById('pin').focus();
+  }
+  document.getElementById('pinForm').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var pin = document.getElementById('pin').value.replace(/\D/g, '');
+    fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin: pin }), credentials: 'same-origin' })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (b) { return { s: r.status, b: b }; }); })
+      .then(function (res) {
+        if (res.s === 200) { document.getElementById('pinSection').hidden = true; load(); return; }
+        if (res.b.error === 'locked') showPin('Too many attempts. Try again in ' + res.b.retryAfterSec + ' s.');
+        else if (res.b.error === 'disabled') showPin('PIN login is disabled. Scan the QR code on the phone instead.');
+        else showPin('Wrong PIN. ' + (res.b.attemptsLeft != null ? res.b.attemptsLeft + ' attempts left.' : ''));
+        document.getElementById('pin').value = '';
+      }).catch(function () { showPin('Could not reach the phone.'); });
+  });
+
+  function load() {
+  fetch('/api/manifest' + (token ? '?' + q : ''), { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
+    if (r.status === 401) { var l = document.getElementById('files'); l.innerHTML = ''; showPin(); throw null; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   }).then(function (m) {
     document.getElementById('sender').textContent = 'Connected to ' + (m.sender || 'your phone');
@@ -73,9 +105,12 @@
     });
     if (m.acceptsUploads) document.getElementById('uploadSection').hidden = false;
   }).catch(function (e) {
+    if (!e) return; // PIN prompt shown
     var list = document.getElementById('files'); list.innerHTML = '';
     list.appendChild(el('li', 'err', e.message));
   });
+  }
+  load();
 
   var queue = [], busy = false;
   function enqueue(files) { for (var i = 0; i < files.length; i++) queue.push(files[i]); next(); }

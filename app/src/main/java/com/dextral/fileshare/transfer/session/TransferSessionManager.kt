@@ -11,6 +11,7 @@ import com.dextral.fileshare.transfer.net.HotspotInfo
 import com.dextral.fileshare.transfer.net.NetworkAddresses
 import com.dextral.fileshare.transfer.net.WifiJoiner
 import com.dextral.fileshare.transfer.protocol.Hashing
+import com.dextral.fileshare.transfer.protocol.PinGate
 import com.dextral.fileshare.transfer.protocol.Hashing.toHex
 import com.dextral.fileshare.transfer.protocol.Protocol
 import com.dextral.fileshare.transfer.protocol.QrPayload
@@ -82,7 +83,7 @@ class TransferSessionManager(
     @Volatile
     private var endpoint: Endpoint? = null
 
-    private class Endpoint(val role: SessionRole, val token: String, val port: Int)
+    private class Endpoint(val role: SessionRole, val token: String, val port: Int, val pin: String?)
 
     @Volatile
     private var autoRestartsLeft = 0
@@ -182,8 +183,11 @@ class TransferSessionManager(
             val net = chooseNetwork(preferLan = role == SessionRole.PC_SHARE)
 
             // 3. Server.
-            val token = if (role == SessionRole.PC_SHARE) Tokens.generate(10) else Tokens.generate(24)
+            // Full token travels only inside QR codes; browsers that type the short URL use the PIN.
+            val token = Tokens.generate(24)
+            val pin = if (role == SessionRole.PC_SHARE) PinGate.generatePin() else null
             val srv = TransferServer(
+                pin = pin,
                 token = token,
                 senderName = deviceName,
                 items = served,
@@ -194,7 +198,7 @@ class TransferSessionManager(
             server = srv // set before start so teardown() can always stop it
             withContext(Dispatchers.IO) { srv.start() }
             ensureActiveSession()
-            endpoint = Endpoint(role, token, srv.port)
+            endpoint = Endpoint(role, token, srv.port, pin)
             publishEndpoint(net, phase = SessionPhase.WAITING_FOR_PEER)
             tickProgressWhileActive()
         } catch (e: CancellationException) {
@@ -216,13 +220,15 @@ class TransferSessionManager(
             token = ep.token,
             senderName = deviceName,
         )
-        val pcUrl = "http://${net.hosts.first()}:${ep.port}/?${Protocol.TOKEN_PARAM}=${ep.token}"
+        val pcUrl = shortUrl(net.hosts.first(), ep.port)
+        val pcQr = "$pcUrl/?${Protocol.TOKEN_PARAM}=${ep.token}"
         _state.update {
             if (!it.phase.isActive) return@update it
             it.copy(
                 phase = phase ?: it.phase,
-                qrContent = if (ep.role == SessionRole.PC_SHARE) pcUrl else qr.encode(),
+                qrContent = if (ep.role == SessionRole.PC_SHARE) pcQr else qr.encode(),
                 pcUrl = pcUrl,
+                pin = ep.pin,
                 networkName = net.info?.ssid ?: net.lanName,
                 networkPassword = net.info?.password,
                 usingHotspot = net.info != null,
@@ -594,6 +600,9 @@ class TransferSessionManager(
         private const val TICK_MS = 250L
         private const val WATCHDOG_TICKS = 8 // every 2 s
         private val VALID_ID = Regex("^[A-Za-z0-9_-]{1,32}$")
+
+        /** "http://192.168.1.5:8080" (no path, no token; ":80" omitted). */
+        fun shortUrl(host: String, port: Int) = if (port == 80) "http://$host" else "http://$host:$port"
         private fun itemId(i: Int) = "f$i"
     }
 }

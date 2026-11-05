@@ -47,8 +47,10 @@ data class SessionState(
     val statusMessage: String? = null,
     /** Content for the QR code (SEND and PC_SHARE). */
     val qrContent: String? = null,
-    /** URL to type into a PC browser (PC_SHARE; also shown for SEND as a fallback). */
+    /** Short URL to type into a PC browser, e.g. "http://192.168.1.5:8080" (no token). */
     val pcUrl: String? = null,
+    /** PC_SHARE: 6-digit PIN the browser asks for once. (Scanning the QR skips it.) */
+    val pin: String? = null,
     /** Wi-Fi the peer must join (hotspot SSID, or current Wi-Fi when sharing over LAN). */
     val networkName: String? = null,
     val networkPassword: String? = null,

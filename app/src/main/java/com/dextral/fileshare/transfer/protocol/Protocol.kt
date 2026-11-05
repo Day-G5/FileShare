@@ -27,7 +27,9 @@ object Protocol {
     const val PATH_ACK = "/api/ack/"
     const val PATH_UPLOAD = "/api/upload"
     const val PATH_DONE = "/api/done"
-    const val DEFAULT_PORT = 8765
+    const val DEFAULT_PORT = 8080
+    const val PATH_LOGIN = "/api/login"
+    const val SESSION_COOKIE = "fs_session"
 
     val json = Json {
         ignoreUnknownKeys = true
