@@ -91,6 +91,9 @@ class TransferSessionManager(
     @Volatile
     private var autoRestartsLeft = 0
 
+    /** Item ids stay unique for the whole session, across [sendToPc] batches. */
+    private val nextItemIndex = java.util.concurrent.atomic.AtomicInteger(0)
+
     init {
         scope.launch(Dispatchers.IO) { runCatching { store.cleanStaleParts() } }
         hotspot.onLost = { reason -> scope.launch { onHotspotLost(reason) } }
@@ -106,6 +109,37 @@ class TransferSessionManager(
 
     /** Share with a PC browser (download from phone and upload to phone). [mode] as for [startSend]. */
     fun startPcShare(sources: List<ShareSource>, mode: NetworkMode? = null) = startServing(SessionRole.PC_SHARE, sources, mode)
+
+    /**
+     * PC share: offer more files to the connected browser without leaving the picker.
+     * Items appear in [state] immediately (QUEUED while hashing) and on the PC page on its next poll.
+     * Returns false if no PC share is running.
+     */
+    fun sendToPc(sources: List<ShareSource>): Boolean {
+        val s = _state.value
+        val srv = server
+        if (s.role != SessionRole.PC_SHARE || !s.phase.isActive || srv == null || sources.isEmpty()) return false
+        val ids = sources.map { itemId(nextItemIndex.getAndIncrement()) }
+        _state.update { st ->
+            if (!st.phase.isActive) return@update st
+            st.copy(items = st.items + sources.mapIndexed { i, src -> TransferItemState(ids[i], src.name, src.size, src.mime) })
+        }
+        scope.launch(Dispatchers.IO) {
+            val ready = ArrayList<ServedItem>(sources.size)
+            sources.forEachIndexed { i, src ->
+                try {
+                    val size = src.size
+                    ready += ServedItem(ids[i], src, hashSource(src), size)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    setItem(ids[i]) { it.copy(status = ItemStatus.FAILED, error = "Couldn't read this file") }
+                }
+            }
+            if (server === srv && _state.value.phase.isActive) srv.addItems(ready)
+        }
+        return true
+    }
 
     /** The phone's own Wi-Fi right now, for the "Use current Wi-Fi / Create hotspot" choice. */
     fun currentWifi(): CurrentWifi = CurrentWifi(hotspot.isOnWifi(), currentWifiName())
@@ -180,14 +214,15 @@ class TransferSessionManager(
         try {
             // 1. Hash everything (the receiver verifies against these).
             val served = ArrayList<ServedItem>(sources.size)
+            val ids = sources.map { itemId(nextItemIndex.getAndIncrement()) }
             _state.update { st ->
-                st.copy(items = sources.mapIndexed { i, s -> TransferItemState(itemId(i), s.name, s.size, s.mime) })
+                st.copy(items = sources.mapIndexed { i, s -> TransferItemState(ids[i], s.name, s.size, s.mime) })
             }
             sources.forEachIndexed { i, src ->
                 status("Preparing ${i + 1} of ${sources.size}…")
                 val sizeAtHash = src.size
                 val sha = withContext(Dispatchers.IO) { hashSource(src) }
-                served += ServedItem(itemId(i), src, sha, sizeAtHash)
+                served += ServedItem(ids[i], src, sha, sizeAtHash)
             }
 
             // 2. Network: the chosen mode (default: current Wi-Fi if connected), the other as fallback.
@@ -343,9 +378,12 @@ class TransferSessionManager(
 
     private fun serverListener(role: SessionRole) = object : ServerListener {
         override fun onManifestRequested(remote: String) {
+            // Browsers poll the manifest every few seconds, so this is also the "PC connected" signal.
+            if (_state.value.peerConnected) return
             _state.update {
-                if (it.phase == SessionPhase.WAITING_FOR_PEER) it.copy(phase = SessionPhase.TRANSFERRING, peerName = remote, statusMessage = null)
-                else it
+                if (it.phase == SessionPhase.WAITING_FOR_PEER) {
+                    it.copy(phase = SessionPhase.TRANSFERRING, peerName = remote, statusMessage = null, peerConnected = true)
+                } else if (it.phase.isActive) it.copy(peerConnected = true, peerName = it.peerName ?: remote) else it
             }
         }
 
@@ -559,6 +597,7 @@ class TransferSessionManager(
         liveBytes.clear()
         historyLogged.clear()
         completing.set(false)
+        nextItemIndex.set(0)
         _state.value = SessionState(role = role, phase = SessionPhase.PREPARING, startedAtMs = System.currentTimeMillis())
         TransferService.start(appContext)
     }

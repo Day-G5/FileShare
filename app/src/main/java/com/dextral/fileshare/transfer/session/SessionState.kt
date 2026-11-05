@@ -58,6 +58,8 @@ data class SessionState(
     /** How the peer reaches us (set once the endpoint is up). */
     val networkMode: com.dextral.fileshare.transfer.net.NetworkMode? = null,
     val peerName: String? = null,
+    /** A receiver phone or a logged-in PC browser has contacted us. */
+    val peerConnected: Boolean = false,
     val error: String? = null,
     /** Bytes per second averaged over the last few seconds. */
     val speedBps: Long = 0,

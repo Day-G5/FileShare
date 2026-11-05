@@ -29,6 +29,8 @@
   .empty, .err { color:var(--muted); }
   .err { color:#c0392b; }
   input[type=file] { display:none; }
+  li.new { animation: flash 2s ease-out; }
+  @keyframes flash { from { background: color-mix(in srgb, var(--brand) 18%, transparent); } to { background: transparent; } }
 </style>
 </head>
 <body>
@@ -45,6 +47,10 @@
   </section>
   <section>
     <h2>Download from phone</h2>
+    <p class="size" style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin:0 0 8px">
+      <label><input type="checkbox" id="autoDl" checked> Download new files automatically</label>
+      <button type="button" id="dlAll" hidden>Download all</button>
+    </p>
     <ul id="files"><li class="empty">Loading…</li></ul>
   </section>
   <section id="uploadSection" hidden>
@@ -84,30 +90,61 @@
       }).catch(function () { showPin('Could not reach the phone.'); });
   });
 
+  // Files are sent from the phone while this page is open: poll the manifest and add new rows.
+  var seen = {}, firstLoad = true, revision = -1, timer = null, failures = 0;
+  var autoBox = document.getElementById('autoDl');
+  try { autoBox.checked = localStorage.getItem('fs_autodl') !== '0'; } catch (e) {}
+  autoBox.addEventListener('change', function () { try { localStorage.setItem('fs_autodl', autoBox.checked ? '1' : '0'); } catch (e) {} });
+
+  function fileUrl(it) { return '/api/file/' + encodeURIComponent(it.id) + '?' + q + '&dl=1'; }
+  function download(it) {
+    var a = document.createElement('a'); a.href = fileUrl(it); a.setAttribute('download', it.name);
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
+  function render(m) {
+    var list = document.getElementById('files');
+    var fresh = m.items.filter(function (it) { return !seen[it.id]; });
+    if (!m.items.length) { list.innerHTML = ''; list.appendChild(el('li', 'empty', 'Waiting for files from the phone… Pick files there and tap Send.')); return; }
+    if (fresh.length && list.querySelector('.empty')) list.innerHTML = '';
+    fresh.forEach(function (it) {
+      seen[it.id] = true;
+      var li = el('li', firstLoad ? null : 'new');
+      li.appendChild(el('span', 'name', it.name));
+      li.appendChild(el('span', 'size', fmt(it.size)));
+      var a = el('a', 'btn', 'Download');
+      a.href = fileUrl(it);
+      a.setAttribute('download', it.name);
+      li.appendChild(a);
+      list.insertBefore(li, list.firstChild); // newest first
+      if (!firstLoad && autoBox.checked) download(it);
+    });
+    document.getElementById('dlAll').hidden = m.items.length < 2;
+  }
+  document.getElementById('dlAll').addEventListener('click', function () {
+    var i = 0, items = Object.keys(seen);
+    (function step() { if (i >= items.length) return; download({ id: items[i++], name: '' }); setTimeout(step, 400); })();
+  });
+
   function load() {
+  clearTimeout(timer);
   fetch('/api/manifest' + (token ? '?' + q : ''), { cache: 'no-store', credentials: 'same-origin' }).then(function (r) {
     if (r.status === 401) { var l = document.getElementById('files'); l.innerHTML = ''; showPin(); throw null; }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   }).then(function (m) {
+    failures = 0;
     document.getElementById('sender').textContent = 'Connected to ' + (m.sender || 'your phone');
-    var list = document.getElementById('files'); list.innerHTML = '';
-    if (!m.items.length) list.appendChild(el('li', 'empty', 'No files shared. Use “Send to phone” below.'));
-    m.items.forEach(function (it) {
-      var li = el('li');
-      li.appendChild(el('span', 'name', it.name));
-      li.appendChild(el('span', 'size', fmt(it.size)));
-      var a = el('a', 'btn', 'Download');
-      a.href = '/api/file/' + encodeURIComponent(it.id) + '?' + q + '&dl=1';
-      a.setAttribute('download', it.name);
-      li.appendChild(a);
-      list.appendChild(li);
-    });
+    if (m.revision !== revision || firstLoad) { revision = m.revision; render(m); }
+    firstLoad = false;
     if (m.acceptsUploads) document.getElementById('uploadSection').hidden = false;
+    timer = setTimeout(load, 2500);
   }).catch(function (e) {
-    if (!e) return; // PIN prompt shown
-    var list = document.getElementById('files'); list.innerHTML = '';
-    list.appendChild(el('li', 'err', e.message));
+    if (!e) return; // PIN prompt shown; polling resumes after login
+    if (++failures >= 3) {
+      document.getElementById('sender').textContent = 'Lost connection to the phone. Retrying…';
+    }
+    timer = setTimeout(load, 4000);
   });
   }
   load();

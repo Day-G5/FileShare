@@ -56,6 +56,8 @@ data class Manifest(
     val items: List<ManifestItem>,
     /** True when the sender accepts uploads (PC share mode). */
     val acceptsUploads: Boolean = false,
+    /** Bumped whenever files are added mid-session (PC share); browsers poll and diff. */
+    val revision: Int = 0,
 ) {
     val totalBytes: Long get() = items.sumOf { it.size }
 }

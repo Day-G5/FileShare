@@ -57,17 +57,42 @@ class TransferServer(
     /** Short numeric PIN for browsers (PC share). Null disables PIN login. */
     pin: String? = null,
 ) {
-    private val itemsById = items.associateBy { it.id }
-    private val manifestJson: String = Protocol.json.encodeToString(
+    private val itemsById = ConcurrentHashMap<String, ServedItem>().apply { items.forEach { put(it.id, it) } }
+    private val ordered = java.util.concurrent.CopyOnWriteArrayList(items)
+
+    @Volatile
+    private var revision = 0
+
+    @Volatile
+    private var manifestJson: String = buildManifest()
+
+    private fun buildManifest(): String = Protocol.json.encodeToString(
         Manifest.serializer(),
         Manifest(
             sender = senderName,
-            items = items.map {
+            items = ordered.map {
                 ManifestItem(it.id, it.source.name, it.size, it.source.mime, it.sha256, it.source.group)
             },
             acceptsUploads = uploadHandler != null,
+            revision = revision,
         ),
     )
+
+    /**
+     * Offers more files while running (PC share: pick, send, pick more). Browsers polling the
+     * manifest see them on their next poll. Ids must be unique for the server's lifetime.
+     */
+    @Synchronized
+    fun addItems(newItems: List<ServedItem>) {
+        if (newItems.isEmpty()) return
+        for (it in newItems) {
+            require(!itemsById.containsKey(it.id)) { "duplicate item id ${it.id}" }
+        }
+        newItems.forEach { itemsById[it.id] = it }
+        ordered.addAll(newItems)
+        revision++
+        manifestJson = buildManifest()
+    }
     private val uploadCounter = AtomicInteger(0)
     private val preferred = preferredPort
 

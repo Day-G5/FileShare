@@ -269,6 +269,24 @@ class TransferEndToEndTest {
     }
 
     @Test
+    fun itemsAddedWhileRunningAppearInManifest() = runBlocking {
+        val c = client()
+        val before = c.fetchManifest()
+        val extra = BytesSource("later.txt", "sent later".toByteArray(), "text/plain")
+        server.addItems(listOf(item("f99", extra)))
+        val after = c.fetchManifest()
+        assertTrue(after.revision > before.revision)
+        assertEquals("later.txt", after.items.last().name)
+        assertArrayEquals(extra.data, c.download(after.items.last(), tmp.root.resolve("l.part")).readBytes())
+        try {
+            server.addItems(listOf(item("f99", extra)))
+            fail("duplicate id accepted")
+        } catch (e: IllegalArgumentException) {
+            // expected
+        }
+    }
+
+    @Test
     fun doneEndpointNotifiesSender() = runBlocking {
         client().done()
         assertEquals(1, dones.size)
