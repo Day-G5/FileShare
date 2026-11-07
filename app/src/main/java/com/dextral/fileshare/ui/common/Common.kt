@@ -62,38 +62,34 @@ fun copyToClipboard(context: Context, label: String, text: String) {
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
 }
 
-/**
- * Opens a saved file with ACTION_VIEW. APKs can't be opened from here (we don't hold REQUEST_INSTALL_PACKAGES),
- * so the user is pointed to the Files app instead.
- */
-fun openSaved(context: Context, uri: String, mime: String, name: String) {
-    if (com.dextral.fileshare.transfer.apps.InstallKinds.of(name, mime) != com.dextral.fileshare.transfer.apps.InstallKind.NONE) {
-        installReceivedApp(context, uri, mime, name)
-        return
-    }
-    val intent = Intent(Intent.ACTION_VIEW)
-        .setDataAndType(Uri.parse(uri), mime.ifBlank { "*/*" })
-        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    try {
-        context.startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, R.string.no_app_to_open, Toast.LENGTH_SHORT).show()
-    } catch (_: SecurityException) {
-        Toast.makeText(context, R.string.file_unavailable, Toast.LENGTH_SHORT).show()
-    }
-}
+/** Opens a received file with the phone's own apps (see [FileActions.open]). */
+fun openSaved(context: Context, uri: String, mime: String, name: String) = FileActions.open(context, uri, mime, name)
 
 /**
  * Installs a received .apk/.apks in-app. First time: sends the user to "Install unknown apps" for
  * FileShare; they come back and tap again. Results/confirmations are handled in MainActivity.
  */
+@Volatile
+private var pendingInstall: Triple<String, String, String>? = null
+
+/** Call from Activity.onResume: resumes an .apks install that was waiting for "Install unknown apps". */
+fun resumePendingInstall(context: Context) {
+    val p = pendingInstall ?: return
+    if (com.dextral.fileshare.transfer.apps.AppInstaller(context).needsUnknownSourcesApproval()) return
+    installReceivedApp(context, p.first, p.second, p.third)
+}
+
 fun installReceivedApp(context: Context, uri: String, mime: String, name: String) {
     val installer = com.dextral.fileshare.transfer.apps.AppInstaller(context)
     if (installer.needsUnknownSourcesApproval()) {
+        // Remember it: when the user comes back from Settings with access granted, MainActivity.onResume
+        // continues the install, so no second tap is needed.
+        pendingInstall = Triple(uri, mime, name)
         Toast.makeText(context, R.string.install_allow_unknown, Toast.LENGTH_LONG).show()
         runCatching { context.startActivity(installer.unknownSourcesSettingsIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         return
     }
+    pendingInstall = null
     Toast.makeText(context, R.string.install_preparing, Toast.LENGTH_SHORT).show()
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
     kotlinx.coroutines.GlobalScope.launch { installer.install(Uri.parse(uri), name, mime) }

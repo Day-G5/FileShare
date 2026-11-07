@@ -16,6 +16,32 @@ import com.dextral.fileshare.ui.theme.FileShareTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    override fun onResume() {
+        super.onResume()
+        com.dextral.fileshare.ui.common.resumePendingInstall(this)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleOpenIntent(intent)
+    }
+
+    /** "Open" from the "Files received" notification. */
+    private fun handleOpenIntent(intent: android.content.Intent?) {
+        intent ?: return
+        val svc = com.dextral.fileshare.transfer.service.TransferService
+        val uri = intent.getStringExtra(svc.EXTRA_OPEN_URI)
+        if (uri != null) {
+            intent.removeExtra(svc.EXTRA_OPEN_URI)
+            com.dextral.fileshare.ui.common.FileActions.open(
+                this, uri, intent.getStringExtra(svc.EXTRA_OPEN_MIME), intent.getStringExtra(svc.EXTRA_OPEN_NAME) ?: "file",
+            )
+        } else if (intent.getBooleanExtra(svc.EXTRA_SHOW_HISTORY, false)) {
+            intent.removeExtra(svc.EXTRA_SHOW_HISTORY)
+            com.dextral.fileshare.ui.NavRequests.request("history")
+        }
+    }
+
     private var lastPhase = SessionPhase.IDLE
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,6 +64,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+
+        handleOpenIntent(intent)
 
         // In-app installs of received .apk/.apks: show the system confirmation, then the result.
         lifecycleScope.launch {

@@ -137,4 +137,17 @@
     <string name="install_preparing">Preparing install…</string>
     <string name="share_this_app">Share this app</string>
     <string name="share_this_app_desc">Send FileShare to another phone</string>
+    <string name="file_deleted">This file is no longer on the phone (it may have been deleted or moved).</string>
+    <string name="no_installer">No app installer found on this phone.</string>
+    <string name="open">Open</string>
+    <string name="open_with">Open with…</string>
+    <string name="share">Share</string>
+    <string name="show_in_folder">Show in folder</string>
+    <string name="delete">Delete</string>
+    <string name="install">Install</string>
+    <string name="more_actions">More actions</string>
+    <string name="notif_received_title">Files received</string>
+    <string name="notif_received_one">%1$s saved to Downloads/FileShare</string>
+    <string name="notif_received_many">%1$d files saved to Downloads/FileShare</string>
+    <string name="notif_channel_done">Finished transfers</string>
 </resources>

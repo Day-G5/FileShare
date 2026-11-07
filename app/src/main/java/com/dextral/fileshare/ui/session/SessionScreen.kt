@@ -375,11 +375,16 @@ private fun ProgressContent(state: SessionState, onStop: () -> Unit, onDone: () 
 }
 
 @Composable
-internal fun ItemRow(item: TransferItemState, onOpen: () -> Unit) {
+internal fun ItemRow(item: TransferItemState, @Suppress("UNUSED_PARAMETER") onOpen: () -> Unit = {}) {
     val openable = item.incoming && item.status == ItemStatus.DONE && item.savedUri != null
+    // Tap opens with the phone's own apps; long-press / ⋮ for Open with, Share, Show in folder, Delete.
+    com.dextral.fileshare.ui.common.ReceivedFileActions(
+        if (openable) com.dextral.fileshare.ui.common.ReceivedFileHandle(item.savedUri!!, item.mime, item.name) else null,
+    ) { rowModifier, trailing ->
     ListItem(
-        modifier = if (openable) Modifier.clickable(onClick = onOpen) else Modifier,
-        leadingContent = { Icon(if (item.incoming) Icons.Filled.Download else Icons.Filled.Upload, null) },
+        modifier = rowModifier,
+        trailingContent = { trailing() },
+        leadingContent = { com.dextral.fileshare.ui.common.FileTypeIcon(item.name, item.mime, item.savedUri, incoming = item.incoming) },
         headlineContent = { Text(item.name, maxLines = 1) },
         supportingContent = {
             Column {
@@ -395,4 +400,5 @@ internal fun ItemRow(item: TransferItemState, onOpen: () -> Unit) {
             }
         },
     )
+    }
 }

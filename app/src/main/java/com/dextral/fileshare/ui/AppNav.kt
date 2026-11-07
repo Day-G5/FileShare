@@ -55,6 +55,11 @@ fun AppNav(container: AppContainer) {
         }
     }
 
+    // Requests from outside Compose (e.g. the "Files received" notification).
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        NavRequests.flow.collect { route -> runCatching { nav.navigate(route) { launchSingleTop = true } } }
+    }
+
     NavHost(nav, startDestination = "home") {
         composable("home") {
             val homeScope = rememberCoroutineScope()

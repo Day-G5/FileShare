@@ -419,7 +419,7 @@ class TransferSessionManager(
                     if (!it.phase.isActive || it.items.any { i -> i.id == id }) return@update it
                     it.copy(
                         phase = SessionPhase.TRANSFERRING,
-                        items = it.items + TransferItemState(id, name, total, "application/octet-stream", status = ItemStatus.ACTIVE, incoming = true),
+                        items = it.items + TransferItemState(id, name, total, mimeFor(name), status = ItemStatus.ACTIVE, incoming = true),
                     )
                 }
             }
@@ -432,7 +432,7 @@ class TransferSessionManager(
             _state.update { st ->
                 if (!st.phase.isActive) return@update st
                 val exists = st.items.any { it.id == id }
-                val base = if (exists) st.items else st.items + TransferItemState(id, name, total, "application/octet-stream", incoming = true)
+                val base = if (exists) st.items else st.items + TransferItemState(id, name, total, mimeFor(name), incoming = true)
                 st.copy(items = base.map {
                     if (it.id != id) it
                     else if (error == null) it.copy(status = ItemStatus.DONE, bytesDone = total, savedUri = savedAs)

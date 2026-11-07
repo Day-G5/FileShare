@@ -116,10 +116,13 @@ fun HistoryScreen(container: AppContainer, onBack: () -> Unit) {
 }
 
 @Composable
-private fun HistoryRow(r: HistoryEntity, time: String, onClick: () -> Unit) {
+private fun HistoryRow(r: HistoryEntity, time: String, @Suppress("UNUSED_PARAMETER") onClick: () -> Unit) {
+    val file = if (r.isReceived && r.success && r.uri != null) com.dextral.fileshare.ui.common.ReceivedFileHandle(r.uri, r.mimeType, r.fileName) else null
+    com.dextral.fileshare.ui.common.ReceivedFileActions(file) { rowModifier, trailing ->
     ListItem(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-        leadingContent = { Icon(if (r.isReceived) Icons.Filled.Download else Icons.Filled.Upload, null) },
+        modifier = Modifier.fillMaxWidth().then(rowModifier),
+        trailingContent = { trailing() },
+        leadingContent = { com.dextral.fileshare.ui.common.FileTypeIcon(r.fileName, r.mimeType, if (r.success) r.uri else null, incoming = r.isReceived) },
         headlineContent = { Text(r.fileName, maxLines = 1) },
         supportingContent = {
             Column {
@@ -129,4 +132,5 @@ private fun HistoryRow(r: HistoryEntity, time: String, onClick: () -> Unit) {
             }
         },
     )
+    }
 }

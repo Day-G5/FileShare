@@ -74,7 +74,10 @@ class TransferService : LifecycleService() {
         startInForeground(buildNotification(SessionState(phase = SessionPhase.PREPARING)))
         val manager = (application as FileShareApp).container.sessionManager
         lifecycleScope.launch {
+            var wasActive = false
             manager.state.collectLatest { s ->
+                if (wasActive && s.phase == SessionPhase.COMPLETED) notifyReceived(s)
+                wasActive = s.phase.isActive
                 if (!s.phase.isActive) {
                     releaseLocks()
                     ServiceCompat.stopForeground(this@TransferService, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -102,6 +105,34 @@ class TransferService : LifecycleService() {
             stopSelf(startId)
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * "Files received" with an Open action. One file: opens it via the app (so .apk/.apks and
+     * "no app can open this" are handled the same way as a tap in the list). Several: opens History.
+     */
+    private fun notifyReceived(s: SessionState) {
+        val received = s.items.filter { it.incoming && it.savedUri != null && it.status == com.dextral.fileshare.transfer.session.ItemStatus.DONE }
+        if (received.isEmpty()) return
+        val launch = (packageManager.getLaunchIntentForPackage(packageName) ?: return)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        val single = received.singleOrNull()
+        if (single != null) {
+            launch.putExtra(EXTRA_OPEN_URI, single.savedUri).putExtra(EXTRA_OPEN_MIME, single.mime).putExtra(EXTRA_OPEN_NAME, single.name)
+        } else {
+            launch.putExtra(EXTRA_SHOW_HISTORY, true)
+        }
+        val pi = PendingIntent.getActivity(this, 2, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val text = if (single != null) getString(R.string.notif_received_one, single.name) else getString(R.string.notif_received_many, received.size)
+        val n = NotificationCompat.Builder(this, DONE_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_transfer)
+            .setContentTitle(getString(R.string.notif_received_title))
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .addAction(0, getString(R.string.open), pi)
+            .build()
+        runCatching { getSystemService(NotificationManager::class.java).notify(DONE_NOTIFICATION_ID, n) }
     }
 
     private fun startInForeground(n: android.app.Notification) {
@@ -161,8 +192,20 @@ class TransferService : LifecycleService() {
             }
         }
 
+        const val EXTRA_OPEN_URI = "com.dextral.fileshare.OPEN_URI"
+        const val EXTRA_OPEN_MIME = "com.dextral.fileshare.OPEN_MIME"
+        const val EXTRA_OPEN_NAME = "com.dextral.fileshare.OPEN_NAME"
+        const val EXTRA_SHOW_HISTORY = "com.dextral.fileshare.SHOW_HISTORY"
+        private const val DONE_CHANNEL_ID = "transfers_done"
+        private const val DONE_NOTIFICATION_ID = 43
+
         private fun ensureChannel(context: Context) {
             val nm = context.getSystemService(NotificationManager::class.java)
+            if (nm.getNotificationChannel(DONE_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(DONE_CHANNEL_ID, context.getString(R.string.notif_channel_done), NotificationManager.IMPORTANCE_DEFAULT),
+                )
+            }
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 nm.createNotificationChannel(
                     NotificationChannel(CHANNEL_ID, context.getString(R.string.notif_channel), NotificationManager.IMPORTANCE_LOW),
