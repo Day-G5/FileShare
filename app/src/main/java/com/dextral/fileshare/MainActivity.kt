@@ -39,6 +39,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // In-app installs of received .apk/.apks: show the system confirmation, then the result.
+        lifecycleScope.launch {
+            com.dextral.fileshare.transfer.apps.AppInstaller.events.collect { e ->
+                when (e) {
+                    is com.dextral.fileshare.transfer.apps.InstallEvent.NeedsConfirmation ->
+                        runCatching { startActivity(e.intent) }
+                    is com.dextral.fileshare.transfer.apps.InstallEvent.Finished ->
+                        android.widget.Toast.makeText(this@MainActivity, e.message, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
         setContent {
             FileShareTheme {
                 Surface(Modifier.fillMaxSize()) { AppNav(container) }

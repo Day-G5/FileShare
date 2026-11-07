@@ -133,4 +133,8 @@
     <string name="receiving_name">Receiving %1$s</string>
     <string name="sent_to_pc">Sent to PC</string>
     <string name="received_from_pc">Received from PC</string>
+    <string name="install_allow_unknown">Allow FileShare to install apps, then tap the file again.</string>
+    <string name="install_preparing">Preparing install…</string>
+    <string name="share_this_app">Share this app</string>
+    <string name="share_this_app_desc">Send FileShare to another phone</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.dextral.fileshare.ui.common
 
+import kotlinx.coroutines.launch
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -66,8 +67,8 @@ fun copyToClipboard(context: Context, label: String, text: String) {
  * so the user is pointed to the Files app instead.
  */
 fun openSaved(context: Context, uri: String, mime: String, name: String) {
-    if (mime == "application/vnd.android.package-archive" || name.endsWith(".apk", ignoreCase = true)) {
-        Toast.makeText(context, R.string.apk_open_hint, Toast.LENGTH_LONG).show()
+    if (com.dextral.fileshare.transfer.apps.InstallKinds.of(name, mime) != com.dextral.fileshare.transfer.apps.InstallKind.NONE) {
+        installReceivedApp(context, uri, mime, name)
         return
     }
     val intent = Intent(Intent.ACTION_VIEW)
@@ -80,6 +81,22 @@ fun openSaved(context: Context, uri: String, mime: String, name: String) {
     } catch (_: SecurityException) {
         Toast.makeText(context, R.string.file_unavailable, Toast.LENGTH_SHORT).show()
     }
+}
+
+/**
+ * Installs a received .apk/.apks in-app. First time: sends the user to "Install unknown apps" for
+ * FileShare; they come back and tap again. Results/confirmations are handled in MainActivity.
+ */
+fun installReceivedApp(context: Context, uri: String, mime: String, name: String) {
+    val installer = com.dextral.fileshare.transfer.apps.AppInstaller(context)
+    if (installer.needsUnknownSourcesApproval()) {
+        Toast.makeText(context, R.string.install_allow_unknown, Toast.LENGTH_LONG).show()
+        runCatching { context.startActivity(installer.unknownSourcesSettingsIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        return
+    }
+    Toast.makeText(context, R.string.install_preparing, Toast.LENGTH_SHORT).show()
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+    kotlinx.coroutines.GlobalScope.launch { installer.install(Uri.parse(uri), name, mime) }
 }
 
 /** QR code for [content], drawn black on white so scanners read it in dark theme too. */

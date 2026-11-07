@@ -57,6 +57,8 @@ fun AppNav(container: AppContainer) {
 
     NavHost(nav, startDestination = "home") {
         composable("home") {
+            val homeScope = rememberCoroutineScope()
+            val ctx = androidx.compose.ui.platform.LocalContext.current
             HomeScreen(
                 container,
                 onSend = { start("picker/send") },
@@ -64,6 +66,15 @@ fun AppNav(container: AppContainer) {
                 onPcShare = { start("pc") },
                 onHistory = { nav.navigate("history") },
                 onResume = ::resume,
+                // Send FileShare itself (phone-to-phone QR flow) without going through the picker.
+                onShareSelf = {
+                    if (sm.state.value.phase.isActive) resume() else homeScope.launch {
+                        sm.reset()
+                        picker.clear()
+                        picker.pendingSources = listOf(com.dextral.fileshare.transfer.apps.AppPackager.self(ctx))
+                        nav.navigate("send")
+                    }
+                },
             )
         }
         composable("picker/send") {

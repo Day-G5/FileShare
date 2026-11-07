@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Send
@@ -50,6 +51,7 @@ fun HomeScreen(
     onPcShare: () -> Unit,
     onHistory: () -> Unit,
     onResume: () -> Unit,
+    onShareSelf: () -> Unit,
 ) {
     val context = LocalContext.current
     val state by container.sessionManager.state.collectAsStateWithLifecycle()
@@ -91,6 +93,7 @@ fun HomeScreen(
             BigAction(Icons.Filled.Send, R.string.send, R.string.send_desc, onSend)
             BigAction(Icons.Filled.QrCodeScanner, R.string.receive, R.string.receive_desc, onReceive)
             BigAction(Icons.Filled.Computer, R.string.share_to_pc, R.string.pc_desc, onPcShare)
+            BigAction(Icons.Filled.Share, R.string.share_this_app, R.string.share_this_app_desc, onShareSelf)
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onHistory) {
