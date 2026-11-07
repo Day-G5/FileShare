@@ -91,7 +91,15 @@ license-tester account on an internal testing track.
   App content → Photo and video permissions is in `store/DATA_SAFETY.md` (file transfer is the core function; the
   picker needs gallery browsing with date/source filters and multi-select, which the one-time photo picker can't do).
   If Play rejects it, fall back to the system photo picker for those two tabs.
-- No `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES` or `REQUEST_INSTALL_PACKAGES`. Other apps' documents
+- **`REQUEST_INSTALL_PACKAGES` declaration required:** received apps (.apk, or .apks for split apps) are installed
+  in-app with a PackageInstaller session after the user taps Install. Justification text is in `store/DATA_SAFETY.md`.
+  Without it, split apps sent by FileShare would need a third-party split installer.
+- Apps are sent as one file each: `<App>_<version>.apk`, or `<App>_<version>.apks` (uncompressed zip of base + splits
+  + `meta.sai_v2.json` + `icon.png`, SAI-compatible) built on the fly while sending.
+- "Get FileShare for Android" on the PC page serves FileShare's own APK. A Play install of FileShare is split, so
+  that link (and "Share this app") delivers an .apks, which only FileShare or a split installer can install;
+  for a single universal APK, share a sideloaded/universal build (e.g. `bundletool build-apks --mode=universal`).
+- No `MANAGE_EXTERNAL_STORAGE` or `QUERY_ALL_PACKAGES`. Other apps' documents
   (WhatsApp, Telegram, Download sub-folders) come from folders the user grants via the system folder picker.
 
 ### Picker limitations (Android rules, not bugs)
