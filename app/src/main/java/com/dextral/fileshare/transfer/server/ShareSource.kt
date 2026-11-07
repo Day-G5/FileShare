@@ -17,6 +17,12 @@ interface ShareSource {
     /** Optional grouping, e.g. the app name for a set of split APKs. */
     val group: String? get() = null
 
+    /** Set when this item is an installed app (.apk or packed .apks). */
+    val app: com.dextral.fileshare.transfer.apps.AppMeta? get() = null
+
+    /** Small PNG shown next to the item (app icon). */
+    val iconPng: ByteArray? get() = null
+
     /** Opens a fresh stream positioned at [offset]. */
     @Throws(IOException::class)
     fun open(offset: Long = 0): InputStream
@@ -28,6 +34,8 @@ class FileShareSource(
     override val name: String = file.name,
     override val mime: String = "application/octet-stream",
     override val group: String? = null,
+    override val app: com.dextral.fileshare.transfer.apps.AppMeta? = null,
+    override val iconPng: ByteArray? = null,
 ) : ShareSource {
     override val size: Long get() = file.length()
 

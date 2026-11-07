@@ -56,6 +56,8 @@ class TransferServer(
     preferredPort: Int = Protocol.DEFAULT_PORT,
     /** Short numeric PIN for browsers (PC share). Null disables PIN login. */
     pin: String? = null,
+    /** This app's own package, served at [Protocol.PATH_SELF_APP] to bootstrap another phone. */
+    private val selfApp: (() -> ShareSource?)? = null,
 ) {
     private val itemsById = ConcurrentHashMap<String, ServedItem>().apply { items.forEach { put(it.id, it) } }
     private val ordered = java.util.concurrent.CopyOnWriteArrayList(items)
@@ -71,7 +73,10 @@ class TransferServer(
         Manifest(
             sender = senderName,
             items = ordered.map {
-                ManifestItem(it.id, it.source.name, it.size, it.source.mime, it.sha256, it.source.group)
+                ManifestItem(
+                    it.id, it.source.name, it.size, it.source.mime, it.sha256, it.source.group,
+                    app = it.source.app, hasIcon = it.source.iconPng != null,
+                )
             },
             acceptsUploads = uploadHandler != null,
             revision = revision,
@@ -232,6 +237,11 @@ class TransferServer(
             }
             (method == NanoHTTPD.Method.GET || method == NanoHTTPD.Method.HEAD) && uri.startsWith(Protocol.PATH_FILE) ->
                 serveFile(uri.removePrefix(Protocol.PATH_FILE), session)
+            method == NanoHTTPD.Method.GET && uri.startsWith(Protocol.PATH_ICON) -> serveIcon(uri.removePrefix(Protocol.PATH_ICON))
+            (method == NanoHTTPD.Method.GET || method == NanoHTTPD.Method.HEAD) && uri == Protocol.PATH_SELF_APP -> {
+                val self = selfItem() ?: return text(NanoHTTPD.Response.Status.NOT_FOUND, "Not available")
+                serveItem(self, session, track = false)
+            }
             method == NanoHTTPD.Method.POST && uri.startsWith(Protocol.PATH_ACK) -> {
                 val id = uri.removePrefix(Protocol.PATH_ACK)
                 if (itemsById.containsKey(id)) {
@@ -257,8 +267,30 @@ class TransferServer(
         ).noCache()
     }
 
+    private fun serveIcon(id: String): NanoHTTPD.Response {
+        val png = (if (id == SELF_ID) selfItem()?.source else itemsById[id]?.source)?.iconPng
+            ?: return text(NanoHTTPD.Response.Status.NOT_FOUND, "No icon")
+        return NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "image/png", png.inputStream(), png.size.toLong())
+            .also { it.addHeader("Cache-Control", "max-age=3600") }
+    }
+
+    @Volatile
+    private var selfCache: ServedItem? = null
+
+    /** This app's own APK/APKS for the "Get FileShare for Android" link (built once, on demand). */
+    @Synchronized
+    private fun selfItem(): ServedItem? {
+        selfCache?.let { return it }
+        val src = runCatching { selfApp?.invoke() }.getOrNull() ?: return null
+        return ServedItem(SELF_ID, src, sha256 = "").also { selfCache = it }
+    }
+
     private fun serveFile(id: String, session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
         val item = itemsById[id] ?: return text(NanoHTTPD.Response.Status.NOT_FOUND, "Unknown item")
+        return serveItem(item, session, track = true)
+    }
+
+    private fun serveItem(item: ServedItem, session: NanoHTTPD.IHTTPSession, track: Boolean): NanoHTTPD.Response {
         val size = item.size
         if (item.source.size != size) return text(NanoHTTPD.Response.Status.CONFLICT, "File changed since it was shared")
         val range = RangeSpec.parse(session.headers["range"], size)
@@ -273,20 +305,22 @@ class TransferServer(
         }
         val body: InputStream = if (session.method == NanoHTTPD.Method.HEAD || length == 0L) {
             ByteArray(0).inputStream()
-        } else {
+        } else if (track) {
             ProgressStream(item.source.open(start), item.id, start, start + length, size)
+        } else {
+            item.source.open(start)
         }
         val response = NanoHTTPD.newFixedLengthResponse(status, item.source.mime, body, length)
         response.addHeader("Accept-Ranges", "bytes")
-        response.addHeader("X-Content-SHA256", item.sha256)
+        if (item.sha256.isNotEmpty()) response.addHeader("X-Content-SHA256", item.sha256)
         if (status == NanoHTTPD.Response.Status.PARTIAL_CONTENT) {
             response.addHeader("Content-Range", RangeSpec.contentRange(start, start + length - 1, size))
         }
-        if (session.parameters["dl"] != null) {
+        if (session.parameters["dl"] != null || !track) {
             val enc = URLEncoder.encode(item.source.name, "UTF-8").replace("+", "%20")
             response.addHeader("Content-Disposition", "attachment; filename*=UTF-8''$enc")
         }
-        if (size == 0L && session.method == NanoHTTPD.Method.GET) listener.onItemServedFully(item.id)
+        if (track && size == 0L && session.method == NanoHTTPD.Method.GET) listener.onItemServedFully(item.id)
         return response
     }
 
@@ -369,6 +403,7 @@ class TransferServer(
     companion object {
         const val SOCKET_TIMEOUT_MS = 30_000
         private const val PORT_FALLBACKS = 10
+        private const val SELF_ID = "self"
 
         private val TOO_MANY_REQUESTS = object : NanoHTTPD.Response.IStatus {
             override fun getDescription() = "429 Too Many Requests"

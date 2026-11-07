@@ -30,6 +30,9 @@
   .err { color:#c0392b; }
   input[type=file] { display:none; }
   li.new { animation: flash 2s ease-out; }
+  img.icon { width:36px; height:36px; border-radius:8px; flex:none; }
+  .name strong { font-weight:600; }
+  .getapp { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; }
   @keyframes flash { from { background: color-mix(in srgb, var(--brand) 18%, transparent); } to { background: transparent; } }
 </style>
 </head>
@@ -52,6 +55,15 @@
       <button type="button" id="dlAll" hidden>Download all</button>
     </p>
     <ul id="files"><li class="empty">Loading…</li></ul>
+  </section>
+  <section id="getAppSection" hidden>
+    <div class="getapp">
+      <div>
+        <h2 style="margin:0">Get FileShare for Android</h2>
+        <p class="size" style="margin:4px 0 0">Open this page on another phone on the same Wi-Fi to install FileShare there.</p>
+      </div>
+      <a class="btn" id="getAppLink" href="/app/download">Download</a>
+    </div>
   </section>
   <section id="uploadSection" hidden>
     <h2>Send to phone</h2>
@@ -96,7 +108,12 @@
   try { autoBox.checked = localStorage.getItem('fs_autodl') !== '0'; } catch (e) {}
   autoBox.addEventListener('change', function () { try { localStorage.setItem('fs_autodl', autoBox.checked ? '1' : '0'); } catch (e) {} });
 
-  function fileUrl(it) { return '/api/file/' + encodeURIComponent(it.id) + '?' + q + '&dl=1'; }
+  // With cookie auth the token is empty: don't send a useless "t=".
+  function withAuth(path, extra) {
+    var parts = []; if (token) parts.push(q); if (extra) parts.push(extra);
+    return path + (parts.length ? '?' + parts.join('&') : '');
+  }
+  function fileUrl(it) { return withAuth('/api/file/' + encodeURIComponent(it.id), 'dl=1'); }
   function download(it) {
     var a = document.createElement('a'); a.href = fileUrl(it); a.setAttribute('download', it.name);
     document.body.appendChild(a); a.click(); a.remove();
@@ -110,7 +127,22 @@
     fresh.forEach(function (it) {
       seen[it.id] = true;
       var li = el('li', firstLoad ? null : 'new');
-      li.appendChild(el('span', 'name', it.name));
+      if (it.hasIcon) {
+        var img = el('img', 'icon'); img.alt = ''; img.src = withAuth('/api/icon/' + encodeURIComponent(it.id));
+        li.appendChild(img);
+      }
+      if (it.app) {
+        // Installed app: one row with its name and version; split apps arrive as one .apks.
+        var box = el('span', 'name');
+        box.appendChild(el('strong', null, it.app.label));
+        box.appendChild(el('span', 'size', ' ' + it.app.versionName));
+        if (it.app.apkCount > 1) {
+          box.appendChild(el('div', 'size', '.apks (split app) — install on a phone with FileShare or a split-APK installer'));
+        }
+        li.appendChild(box);
+      } else {
+        li.appendChild(el('span', 'name', it.name));
+      }
       li.appendChild(el('span', 'size', fmt(it.size)));
       var a = el('a', 'btn', 'Download');
       a.href = fileUrl(it);
@@ -138,6 +170,10 @@
     if (m.revision !== revision || firstLoad) { revision = m.revision; render(m); }
     firstLoad = false;
     if (m.acceptsUploads) document.getElementById('uploadSection').hidden = false;
+    if (document.getElementById('getAppSection').hidden) {
+      document.getElementById('getAppLink').href = withAuth('/app/download');
+      document.getElementById('getAppSection').hidden = false;
+    }
     timer = setTimeout(load, 2500);
   }).catch(function (e) {
     if (!e) return; // PIN prompt shown; polling resumes after login
@@ -160,7 +196,7 @@
     li.appendChild(name); li.appendChild(status); li.appendChild(bar);
     document.getElementById('uploads').appendChild(li);
     var xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload?' + q + '&name=' + encodeURIComponent(f.name));
+    xhr.open('POST', withAuth('/api/upload', 'name=' + encodeURIComponent(f.name)));
     xhr.setRequestHeader('Content-Type', f.type || 'application/octet-stream');
     xhr.upload.onprogress = function (e) { if (e.lengthComputable) bar.value = e.loaded / e.total; };
     xhr.onload = function () { status.textContent = xhr.status === 200 ? 'Saved' : 'Failed (' + xhr.status + ')'; if (xhr.status === 200) bar.value = 1; busy = false; next(); };

@@ -46,8 +46,10 @@ class ReceivedFileStore(context: Context) {
     fun save(name: String, mime: String, group: String?, input: InputStream, onProgress: (Long) -> Unit): Uri {
         val safeName = FileNames.sanitize(name)
         val sub = group?.let { FileNames.sanitize(it, "group") }
+        // MediaStore may rename files whose extension doesn't match a MIME type it knows (".apks").
+        val storeMime = if (safeName.endsWith(".apks", ignoreCase = true)) "application/octet-stream" else mime
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saveMediaStore(safeName, mime, sub, input, onProgress)
+            saveMediaStore(safeName, storeMime, sub, input, onProgress)
         } else {
             saveLegacy(safeName, sub, input, onProgress)
         }

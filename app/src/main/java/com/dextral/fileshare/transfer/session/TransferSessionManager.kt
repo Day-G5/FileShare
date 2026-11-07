@@ -240,6 +240,8 @@ class TransferSessionManager(
                 listener = serverListener(role),
                 uploadHandler = if (role == SessionRole.PC_SHARE) uploadHandler() else null,
                 webPage = { webPageBytes },
+                // "Get FileShare for Android" on the PC page (lets another phone bootstrap from a browser).
+                selfApp = { kotlinx.coroutines.runBlocking { com.dextral.fileshare.transfer.apps.AppPackager.self(appContext) } },
             )
             server = srv // set before start so teardown() can always stop it
             withContext(Dispatchers.IO) { srv.start() }

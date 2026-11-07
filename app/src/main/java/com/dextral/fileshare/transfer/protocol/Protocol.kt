@@ -27,6 +27,9 @@ object Protocol {
     const val PATH_ACK = "/api/ack/"
     const val PATH_UPLOAD = "/api/upload"
     const val PATH_DONE = "/api/done"
+    const val PATH_ICON = "/api/icon/"
+    /** This app (FileShare) itself, for installing it on another phone from a browser. */
+    const val PATH_SELF_APP = "/app/download"
     const val DEFAULT_PORT = 8080
     const val PATH_LOGIN = "/api/login"
     const val SESSION_COOKIE = "fs_session"
@@ -47,6 +50,10 @@ data class ManifestItem(
     val sha256: String,
     /** Optional grouping, e.g. the app label for a set of split APKs. */
     val group: String? = null,
+    /** Set when the item is an installed app (.apk, or .apks for split apps). */
+    val app: com.dextral.fileshare.transfer.apps.AppMeta? = null,
+    /** An icon is available at [Protocol.PATH_ICON] + id. */
+    val hasIcon: Boolean = false,
 )
 
 @Serializable

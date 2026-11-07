@@ -80,8 +80,8 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
     val selection = MutableStateFlow<Map<String, Sel>>(emptyMap())
     val browse = MutableStateFlow<BrowseState?>(null)
 
+    /** What the next Send will offer; set by [buildSources] or directly ("Share this app"). */
     var pendingSources: List<ShareSource> = emptyList()
-        private set
 
     val summary: StateFlow<SelectionSummary> = selection
         .map { SelectionSummary(it.size, it.values.sumOf { s -> s.size }) }
@@ -166,16 +166,9 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
                 is Sel.Media -> list += mediaRepo.toShareSource(ctx, s.entry)
                 is Sel.Folder -> list += folderRepo.toShareSource(s.entry)
                 is Sel.Picked -> ShareSources.fromUri(ctx, s.item.uri, s.item.title)?.let(list::add)
-                is Sel.App -> {
-                    val a = s.item
-                    val safe = a.label.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                    if (a.splits.isEmpty()) {
-                        ShareSources.fromApk(a.sourceDir, "$safe.apk")?.let(list::add)
-                    } else {
-                        ShareSources.fromApk(a.sourceDir, "$safe-base.apk", a.label)?.let(list::add)
-                        a.splits.forEach { p -> ShareSources.fromApk(p, "$safe-${File(p).name}", a.label)?.let(list::add) }
-                    }
-                }
+                // One app = one item: <Label>_<version>.apk, or a streamed .apks for split apps.
+                is Sel.App -> runCatching { com.dextral.fileshare.transfer.apps.AppPackager.sourceFor(ctx, s.item.pkg) }
+                    .getOrNull()?.let(list::add)
             }
             list
         }
@@ -214,7 +207,7 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
         val out = ArrayList<AppItem>()
         for (r in resolved) {
             val info = r.activityInfo.applicationInfo
-            if (info.packageName == ctx.packageName || !seen.add(info.packageName)) continue
+            if (info.packageName == ctx.packageName || !seen.add(info.packageName)) continue // self is pinned below
             val system = info.flags and ApplicationInfo.FLAG_SYSTEM != 0
             if (system && info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0) continue
             val splits = info.splitSourceDirs?.toList().orEmpty()
@@ -222,6 +215,19 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
             val icon = runCatching { pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap() }.getOrNull()
             out += AppItem(info.packageName, r.loadLabel(pm).toString(), size, icon, info.sourceDir, splits)
         }
-        return out.sortedBy { it.label.lowercase() }
+        // "Share this app": FileShare itself, pinned first.
+        val self = runCatching {
+            val info = ctx.applicationInfo
+            val splits = info.splitSourceDirs?.toList().orEmpty()
+            AppItem(
+                ctx.packageName,
+                ctx.getString(com.dextral.fileshare.R.string.share_this_app) + " (" + ctx.getString(com.dextral.fileshare.R.string.app_name) + ")",
+                File(info.sourceDir).length() + splits.sumOf { File(it).length() },
+                runCatching { pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap() }.getOrNull(),
+                info.sourceDir,
+                splits,
+            )
+        }.getOrNull()
+        return listOfNotNull(self) + out.sortedBy { it.label.lowercase() }
     }
 }
