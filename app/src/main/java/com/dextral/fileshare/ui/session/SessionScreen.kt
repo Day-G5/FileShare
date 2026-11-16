@@ -276,9 +276,13 @@ private fun SessionBody(state: SessionState, onStop: () -> Unit, onDone: () -> U
             Text(state.statusMessage ?: stringResource(R.string.preparing), textAlign = TextAlign.Center)
             Spacer(Modifier.height(24.dp))
             if (state.phase.isActive) OutlinedButton(onClick = onStop) { Text(stringResource(R.string.action_stop)) }
+            ShareLogButton()
         }
         SessionPhase.WAITING_FOR_PEER -> WaitingContent(state, onStop)
-        else -> ProgressContent(state, onStop, onDone, onRestart)
+        else -> Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) { ProgressContent(state, onStop, onDone, onRestart) }
+            if (state.phase.isTerminal) ShareLogButton(Modifier.align(Alignment.CenterHorizontally))
+        }
     }
 }
 
@@ -353,6 +357,16 @@ private fun WaitingContent(state: SessionState, onStop: () -> Unit) {
         }
         Spacer(Modifier.height(24.dp))
         OutlinedButton(onClick = onStop) { Text(stringResource(R.string.action_stop)) }
+        ShareLogButton()
+    }
+}
+
+/** For testers: sends the FSConnect timing log through the share sheet. */
+@Composable
+private fun ShareLogButton(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    TextButton(onClick = { com.dextral.fileshare.ui.common.shareConnectLog(context) }, modifier = modifier) {
+        Text(stringResource(R.string.share_connect_log))
     }
 }
 

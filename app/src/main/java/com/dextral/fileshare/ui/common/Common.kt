@@ -57,6 +57,17 @@ fun Context.findActivity(): Activity? {
     return null
 }
 
+/** Opens the share sheet with the connection log as text (WhatsApp, email, …), for testers without a cable. */
+fun shareConnectLog(context: Context) {
+    val text = com.dextral.fileshare.transfer.net.ConnectLog.text().ifBlank { "(empty)" }
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_SUBJECT, "FileShare connection log")
+        putExtra(android.content.Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(android.content.Intent.createChooser(send, "Share connection log").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
 fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(ClipboardManager::class.java)
     cm.setPrimaryClip(ClipData.newPlainText(label, text))

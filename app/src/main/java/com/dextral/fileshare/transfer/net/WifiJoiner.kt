@@ -35,7 +35,7 @@ class WifiJoiner(context: Context) {
     suspend fun join(qr: QrPayload, timeoutMs: Long = 60_000): Network {
         require(qr.needsWifiJoin)
         leave()
-        ConnectLog.mark("wifi join requested ssid=${qr.ssid} sec=${qr.security} api=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "specifier" else "legacy"}")
+        ConnectLog.mark("wifi join requested ssid=${ConnectLog.ssid(qr.ssid)} sec=${qr.security} api=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "specifier" else "legacy"}")
         val net = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) joinWithSpecifier(qr, timeoutMs) else joinLegacy(qr, timeoutMs)
         ConnectLog.mark("wifi network available")
         val bound = connectivity.bindProcessToNetwork(net)

@@ -8,6 +8,7 @@ class FileShareApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.dextral.fileshare.transfer.net.ConnectLog.init(this)
         container = AppContainer(this)
     }
 }

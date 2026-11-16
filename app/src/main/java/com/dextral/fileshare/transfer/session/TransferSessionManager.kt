@@ -186,7 +186,7 @@ class TransferSessionManager(
             // 7 s fallback (a 2.4 GHz group is found just as fast).
             band5 = direct && this.direct.canJoin && this.direct.supports5Ghz,
         )
-        ConnectLog.start("code entry ssid=${name ?: "-"} p2p=$direct address=${host ?: "-"}", appContext)
+        ConnectLog.start("code entry ssid=${ConnectLog.ssid(name)} p2p=$direct address=${host ?: "-"}", appContext)
         begin(SessionRole.RECEIVE)
         job = launchSession { runReceive(qr, code.trim()) }
         return true
