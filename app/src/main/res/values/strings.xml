@@ -150,4 +150,20 @@
     <string name="notif_received_one">%1$s saved to Downloads/FileShare</string>
     <string name="notif_received_many">%1$d files saved to Downloads/FileShare</string>
     <string name="notif_channel_done">Finished transfers</string>
+    <!-- No-QR connect -->
+    <string name="manual_open">No camera? Connect without QR</string>
+    <string name="manual_title">Connect without QR</string>
+    <string name="manual_hint">On the sending phone, the network, password and code are shown under the QR code.</string>
+    <string name="manual_same_wifi">We’re on the same Wi-Fi</string>
+    <string name="manual_address">Sender address (e.g. 192.168.1.5)</string>
+    <string name="manual_network">Sender’s network</string>
+    <string name="manual_no_networks">Searching for networks… (needs Location on). You can also type the name.</string>
+    <string name="manual_password">Password</string>
+    <string name="manual_code">Code</string>
+    <string name="manual_incomplete">Fill in the network (or address) and the code.</string>
+    <string name="manual_connect">Connect</string>
+    <string name="manual_back_to_scan">Scan a QR code instead</string>
+    <string name="send_code_label">Code</string>
+    <string name="send_no_camera_hint">Can’t scan? On the other phone tap Receive → Connect without QR, pick this network, then enter the password and code.</string>
+    <string name="send_no_camera_hint_wifi">Can’t scan? On the other phone tap Receive → Connect without QR, tick Same Wi-Fi, enter %1$s and the code.</string>
 </resources>

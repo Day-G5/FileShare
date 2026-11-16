@@ -197,7 +197,10 @@ fun SessionScreen(kind: SessionKind, container: AppContainer, picker: PickerView
                         needLocationServices = Build.VERSION.SDK_INT <= 28,
                         rationale = rationale,
                     ) {
-                        if (state.phase == SessionPhase.IDLE) ScanContent(sm::startReceive)
+                        var manual by remember { mutableStateOf(false) }
+                        if (state.phase == SessionPhase.IDLE) {
+                            if (manual) ManualConnect(sm) { manual = false } else ScanContent(sm::startReceive) { manual = true }
+                        }
                         else SessionBody(state, onStop = { confirmStop = true }, onDone = ::finish)
                     }
                 }
@@ -223,7 +226,7 @@ fun SessionScreen(kind: SessionKind, container: AppContainer, picker: PickerView
 }
 
 @Composable
-private fun ScanContent(startReceive: (String) -> Boolean) {
+private fun ScanContent(startReceive: (String) -> Boolean, onManual: () -> Unit) {
     var invalid by remember { mutableStateOf(false) }
     var lastBad by remember { mutableStateOf(0L) }
     Box(Modifier.fillMaxSize()) {
@@ -248,6 +251,8 @@ private fun ScanContent(startReceive: (String) -> Boolean) {
                 )
             }
             Card { Text(stringResource(R.string.scan_hint), Modifier.padding(16.dp), textAlign = TextAlign.Center) }
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onManual) { Text(stringResource(R.string.manual_open)) }
         }
     }
 }
@@ -323,6 +328,18 @@ private fun WaitingContent(state: SessionState, onStop: () -> Unit) {
                     }
                 }
             }
+        }
+        if (!pc) state.pin?.let { code ->
+            // For a receiver whose camera can't scan: it types network, password and this code.
+            Spacer(Modifier.height(16.dp))
+            Text(stringResource(R.string.send_code_label), style = MaterialTheme.typography.labelLarge)
+            Text(code, fontSize = 36.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, letterSpacing = 10.sp)
+            val host = state.pcUrl?.substringAfter("://")?.substringBefore(':')
+            Text(
+                if (state.usingHotspot) stringResource(R.string.send_no_camera_hint)
+                else stringResource(R.string.send_no_camera_hint_wifi, host.orEmpty()),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
+            )
         }
         state.statusMessage?.let {
             Spacer(Modifier.height(12.dp))

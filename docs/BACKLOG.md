@@ -8,7 +8,7 @@ Context: the user's phone is an Oppo A12 (ColorOS 6.1.2, Android 9 / API 28). Th
 camera can't scan QR codes. On API 28 neither `WifiP2pConfig.Builder` nor `WifiNetworkSpecifier` exists.
 Since 6b49dfa an Android 9 sender still uses LOHS and an Android 9 receiver uses the legacy `WifiConfiguration` join.
 
-**Phase 1: network list plus code (works on API 26+, no camera, smallest change)**
+**[x] Phase 1: network list plus code (works on API 26+, no camera, smallest change)**: done. Receive → "Connect without QR"; the sender shows a 6-digit code; `POST /api/login` returns the token. On Android 8/9 the sender's Wi-Fi Direct name and password are random each time.
 - Sender on API 26–28: create a Wi-Fi Direct group with legacy `createGroup(channel, listener)`. The framework
   picks the name (`DIRECT-xy-…`), the passphrase and usually 2.4 GHz; read them from `requestGroupInfo`. On API
   29+, keep the 2.4 GHz `WifiP2pConfig.Builder` group with name `DIRECT-FS-<4>` and an 8-digit numeric passphrase.

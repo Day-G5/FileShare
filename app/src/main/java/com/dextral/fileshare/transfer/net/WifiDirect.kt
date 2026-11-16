@@ -10,6 +10,7 @@ import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Looper
+import com.dextral.fileshare.transfer.protocol.PinGate
 import com.dextral.fileshare.transfer.protocol.Tokens
 import com.dextral.fileshare.transfer.protocol.WifiSecurity
 import kotlinx.coroutines.delay
@@ -17,8 +18,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
-/** A Wi-Fi Direct group this phone owns: SSID/passphrase for the QR, plus our address in it. */
-data class P2pGroupInfo(val info: HotspotInfo, val hosts: List<String>)
+/**
+ * A Wi-Fi Direct group this phone owns: SSID/passphrase for the QR, plus our address in it.
+ * [fixedCredentials] is false on Android 8/9, where the system picks a random name and password.
+ */
+data class P2pGroupInfo(val info: HotspotInfo, val hosts: List<String>, val fixedCredentials: Boolean)
 
 /**
  * Xender-style fast path (Android 10+). The sender creates a Wi-Fi Direct group with a fixed
@@ -37,37 +41,50 @@ class WifiDirect(context: Context) {
     var isActive = false
         private set
 
-    /** Usable right now: Android 10+, the hardware has Wi-Fi Direct, and Wi-Fi is switched on. */
-    val isUsable: Boolean
-        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && manager != null &&
-            appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT) &&
+    /** Can own a group right now: the hardware has Wi-Fi Direct and Wi-Fi is switched on (any API level). */
+    val canHost: Boolean
+        get() = manager != null && appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT) &&
             wifi?.isWifiEnabled == true
+
+    /** Can join a group by name/passphrase (WifiP2pConfig.Builder): Android 10+. Older phones join it as plain Wi-Fi. */
+    val canJoin: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canHost
 
     private fun ch(): WifiP2pManager.Channel =
         channel ?: manager!!.initialize(appContext, Looper.getMainLooper()) { channel = null }.also { channel = it }
 
-    /** Sender: creates the group and waits until it is up with an address. */
+    /**
+     * Sender: creates the group and waits until it is up with an address.
+     * Android 10+: our [networkName]/[passphrase] (random if null), forced to 2.4 GHz.
+     * Android 8/9: the system picks name, passphrase and band (usually 2.4 GHz); both args are ignored.
+     */
     @SuppressLint("MissingPermission")
-    suspend fun createGroup(timeoutMs: Long = 20_000): P2pGroupInfo {
-        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+    suspend fun createGroup(networkName: String? = null, passphrase: String? = null, timeoutMs: Long = 20_000): P2pGroupInfo {
         val m = manager ?: throw HotspotException("Wi-Fi Direct unavailable")
         removeQuietly()
-        val name = "DIRECT-FS-" + Tokens.generate(4)
-        val pass = Tokens.generate(10)
-        val config = WifiP2pConfig.Builder()
-            .setNetworkName(name)
-            .setPassphrase(pass)
-            .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
-            .enablePersistentMode(false)
-            .build()
-        ConnectLog.mark("p2p createGroup requested (2.4 GHz) name=$name")
-        val err = action { m.createGroup(ch(), config, it) }
+        val fixed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        var name: String? = null
+        val err = if (fixed) {
+            name = networkName ?: ("DIRECT-FS-" + Tokens.generate(4))
+            val config = WifiP2pConfig.Builder()
+                .setNetworkName(name)
+                .setPassphrase(passphrase ?: PinGate.generatePin(8))
+                .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+                .enablePersistentMode(false)
+                .build()
+            ConnectLog.mark("p2p createGroup requested (2.4 GHz) name=$name")
+            action { m.createGroup(ch(), config, it) }
+        } else {
+            ConnectLog.mark("p2p createGroup requested (legacy, system picks name/band)")
+            action { m.createGroup(ch(), it) }
+        }
         if (err != null) throw HotspotException("Wi-Fi Direct group failed (${reason(err)})")
         isActive = true
         val group = withTimeoutOrNull(timeoutMs) {
             while (true) {
                 val g = requestGroup()
-                if (g != null && g.isGroupOwner && g.networkName == name) return@withTimeoutOrNull g
+                if (g != null && g.isGroupOwner && (name == null || g.networkName == name) && !g.passphrase.isNullOrEmpty()) {
+                    return@withTimeoutOrNull g
+                }
                 delay(250)
             }
             @Suppress("UNREACHABLE_CODE") null
@@ -79,7 +96,7 @@ class WifiDirect(context: Context) {
         ConnectLog.mark("p2p group formed iface=${group.`interface`} freqMHz=$freq")
         val hosts = awaitOwnAddress(group.`interface`)
         ConnectLog.mark("p2p group address ${hosts.joinToString()}")
-        return P2pGroupInfo(HotspotInfo(name, pass, WifiSecurity.WPA2), hosts)
+        return P2pGroupInfo(HotspotInfo(group.networkName, group.passphrase, WifiSecurity.WPA2), hosts, fixed)
     }
 
     /** Our IPv4 on the group interface (normally 192.168.49.1); takes a moment after formation. */
@@ -192,5 +209,6 @@ class WifiDirect(context: Context) {
 
     companion object {
         const val DEFAULT_OWNER_ADDRESS = "192.168.49.1"
+        const val NAME_PREFIX = "DIRECT-"
     }
 }

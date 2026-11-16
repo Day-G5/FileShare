@@ -157,6 +157,80 @@ class TransferSessionManager(
         return true
     }
 
+    /**
+     * Receiver without a camera: joins [ssid] with [password] (null [ssid] = already on the same
+     * Wi-Fi as the sender, then [address] is the sender's IP) and logs in with the sender's [code].
+     */
+    fun startReceiveWithCode(ssid: String?, password: String?, code: String, address: String?): Boolean {
+        if (_state.value.phase.isActive) return false
+        val name = ssid?.trim()?.takeIf { it.isNotEmpty() }
+        val pass = password?.trim()?.takeIf { it.isNotEmpty() }
+        val direct = name?.startsWith(WifiDirect.NAME_PREFIX) == true
+        val host = address?.trim()?.takeIf { QrPayload.isIpv4(it) }
+        if (name == null && host == null) return false
+        val qr = QrPayload(
+            ssid = name,
+            password = pass,
+            security = when {
+                name == null -> WifiSecurity.NONE
+                pass == null -> WifiSecurity.OPEN
+                else -> WifiSecurity.WPA2
+            },
+            hosts = listOfNotNull(host),
+            port = Protocol.DEFAULT_PORT,
+            token = "",
+            viaP2p = direct,
+        )
+        ConnectLog.start("code entry ssid=${name ?: "-"} p2p=$direct address=${host ?: "-"}", appContext)
+        begin(SessionRole.RECEIVE)
+        job = launchSession { runReceive(qr, code.trim()) }
+        return true
+    }
+
+    /** Wi-Fi networks nearby for the no-QR receiver, Wi-Fi Direct (FileShare/Xender-style) ones first. */
+    @android.annotation.SuppressLint("MissingPermission")
+    @Suppress("DEPRECATION")
+    fun nearbyNetworks(rescan: Boolean): List<String> = runCatching {
+        val wm = appContext.getSystemService(android.net.wifi.WifiManager::class.java)
+        if (rescan) wm.startScan()
+        wm.scanResults.map { it.SSID.orEmpty().removeSurrounding("\"") }.filter { it.isNotBlank() }.distinct()
+            .sortedWith(compareByDescending<String> { it.startsWith(WifiDirect.NAME_PREFIX) }.thenBy { it.lowercase() })
+    }.getOrDefault(emptyList())
+
+    /** No-QR path: finds the sender's server on the joined network and swaps the code for the session token. */
+    private suspend fun resolveByCode(qr: QrPayload, code: String, opener: (java.net.URL) -> HttpURLConnection): QrPayload {
+        status("Connected. Checking the code…")
+        val hosts = buildList {
+            addAll(qr.hosts)
+            if (qr.viaP2p) add(WifiDirect.DEFAULT_OWNER_ADDRESS)
+            gatewayAddress()?.let { add(it) }
+        }.distinct()
+        if (hosts.isEmpty()) throw IllegalStateException("Couldn't find the sender on this network. Enter its address.")
+        var last: Exception? = null
+        repeat(6) { attempt ->
+            for (h in hosts) for (port in Protocol.DEFAULT_PORT until Protocol.DEFAULT_PORT + 4) {
+                try {
+                    val token = TransferClient.loginWithCode("http://$h:$port", code, opener)
+                    ConnectLog.mark("code accepted by $h:$port")
+                    return qr.copy(hosts = listOf(h), port = port, token = token)
+                } catch (e: com.dextral.fileshare.transfer.client.TransferException) {
+                    throw e // wrong code / locked: retrying won't help
+                } catch (e: java.io.IOException) {
+                    last = e
+                }
+            }
+            if (attempt < 5) delay(1_500)
+        }
+        ConnectLog.mark("code login: sender not reachable (${last?.message})")
+        throw IllegalStateException("Couldn't reach the sender on this network. Check that it is still sharing.")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun gatewayAddress(): String? = runCatching {
+        val g = appContext.getSystemService(android.net.wifi.WifiManager::class.java).dhcpInfo?.gateway ?: 0
+        if (g == 0) null else "${g and 0xff}.${g shr 8 and 0xff}.${g shr 16 and 0xff}.${g ushr 24 and 0xff}"
+    }.getOrNull()
+
     /** Runs a session body; network resources are always released when it ends or is cancelled. */
     private fun launchSession(body: suspend () -> Unit): Job = scope.launch {
         try {
@@ -237,7 +311,8 @@ class TransferSessionManager(
             // 3. Server.
             // Full token travels only inside QR codes; browsers that type the short URL use the PIN.
             val token = Tokens.generate(24)
-            val pin = if (role == SessionRole.PC_SHARE) PinGate.generatePin() else null
+            // Phone-to-phone also gets a code: a receiver that can't scan the QR types it instead.
+            val pin = PinGate.generatePin()
             val srv = TransferServer(
                 pin = pin,
                 token = token,
@@ -365,7 +440,7 @@ class TransferSessionManager(
                     status("Creating connection…")
                     // Phone-to-phone: a 2.4 GHz Wi-Fi Direct group first (fast, joinable by low-end phones),
                     // the local-only hotspot as fallback. PC share keeps the hotspot (PCs join it as plain Wi-Fi).
-                    if (role == SessionRole.SEND && direct.isUsable) {
+                    if (role == SessionRole.SEND && direct.canHost) {
                         try {
                             val g = direct.createGroup()
                             return NetChoice(g.info, g.hosts, null, firstError?.let { "$it. Using a direct connection instead." }, p2p = true)
@@ -526,7 +601,8 @@ class TransferSessionManager(
 
     // ------------------------------------------------------------------ receiving
 
-    private suspend fun runReceive(qr: QrPayload) {
+    private suspend fun runReceive(scanned: QrPayload, code: String? = null) {
+        var qr = scanned
         try {
             val network = if (qr.needsWifiJoin) {
                 _state.update { it.copy(phase = SessionPhase.CONNECTING, statusMessage = "Joining ${qr.ssid}…", networkName = qr.ssid) }
@@ -545,6 +621,7 @@ class TransferSessionManager(
             } else {
                 { url -> url.openConnection() as HttpURLConnection }
             }
+            if (code != null) qr = resolveByCode(qr, code, opener)
             val (client, manifest) = try {
                 // A freshly joined network can need a few seconds for DHCP/routes on slow phones: retry longer.
                 TransferClient.connectFirst(qr.baseUrls(), qr.token, opener, attempts = if (qr.needsWifiJoin) 6 else 3).also { ConnectLog.mark("first HTTP response (manifest) OK") }
@@ -622,7 +699,7 @@ class TransferSessionManager(
      * dialog, no scan throttling). Returns false if the caller should join as plain Wi-Fi instead.
      */
     private suspend fun joinDirect(qr: QrPayload): Boolean {
-        if (!qr.viaP2p || qr.password.isNullOrEmpty() || !direct.isUsable) return false
+        if (!qr.viaP2p || qr.password.isNullOrEmpty() || !direct.canJoin) return false
         return try {
             direct.join(qr.ssid!!, qr.password)
             true

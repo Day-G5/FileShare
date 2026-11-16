@@ -156,7 +156,8 @@ class TransferServer(
         val pin = Regex(""""pin"\s*:\s*"?(\d{1,12})"?""").find(body)?.groupValues?.get(1)
             ?: Regex("""(?:^|&)pin=(\d{1,12})""").find(body)?.groupValues?.get(1)
         return when (val r = gate.attempt(session.remoteIpAddress.orEmpty(), pin)) {
-            PinGate.Result.Ok -> json(NanoHTTPD.Response.Status.OK, """{"ok":true}""").also { it.addHeader("Set-Cookie", newCookieSession()) }
+            // The token lets a phone that typed the code (no camera for the QR) continue like a QR client.
+            PinGate.Result.Ok -> json(NanoHTTPD.Response.Status.OK, """{"ok":true,"token":"$token"}""").also { it.addHeader("Set-Cookie", newCookieSession()) }
             is PinGate.Result.Wrong -> json(NanoHTTPD.Response.Status.UNAUTHORIZED, """{"error":"wrong_pin","attemptsLeft":${r.attemptsLeft}}""")
             is PinGate.Result.Locked -> {
                 val sec = (r.retryAfterMs + 999) / 1000

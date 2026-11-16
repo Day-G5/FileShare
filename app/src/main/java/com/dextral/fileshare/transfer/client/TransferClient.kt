@@ -152,6 +152,42 @@ class TransferClient(
     companion object Discovery {
         private const val BUFFER = 64 * 1024
 
+        /**
+         * Logs in with the short code shown on the sender (no-QR path). Returns the session token,
+         * or throws [TransferException] for a wrong code / lockout, [IOException] if unreachable.
+         */
+        suspend fun loginWithCode(
+            baseUrl: String,
+            code: String,
+            opener: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+        ): String = withContext(Dispatchers.IO) {
+            val conn = opener(URL(baseUrl.trimEnd('/') + Protocol.PATH_LOGIN)).apply {
+                requestMethod = "POST"
+                connectTimeout = 4_000
+                readTimeout = 10_000
+                useCaches = false
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            try {
+                val body = """{"pin":"${code.filter(Char::isDigit)}"}""".toByteArray()
+                conn.setFixedLengthStreamingMode(body.size)
+                conn.outputStream.use { it.write(body) }
+                val status = conn.responseCode
+                val text = (if (status < 400) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                when {
+                    status == 200 -> Regex(""""token"\s*:\s*"([^"]+)"""").find(text)?.groupValues?.get(1)
+                        ?: throw TransferException("This sender needs an update to accept codes")
+                    status == 401 -> throw TransferException("Wrong code")
+                    status == 429 -> throw TransferException("Too many wrong codes. Wait a minute and try again.")
+                    status == 403 -> throw TransferException("Code login is turned off on the sender. Restart sharing there.")
+                    else -> throw IOException("HTTP $status")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+
         suspend fun connectFirst(
             baseUrls: List<String>,
             token: String,
