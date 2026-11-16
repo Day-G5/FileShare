@@ -50,7 +50,12 @@ Since 6b49dfa an Android 9 sender still uses LOHS and an Android 9 receiver uses
   - A sender on Android 10+ with 5 GHz runs one service discovery, up to 3 s, ending 0.5 s after the first
     answer. It creates a 5 GHz group only if every receiver that answered has `5g=1`. No answer means 2.4 GHz.
   - The QR code carries `b=5`.
-- [x] **Automatic fallback in 7 s:** if the receiver's 5 GHz join isn't done in 7 s, it sets TXT `fb=1`.
+- [x] **Faster (4a66fca → next commit):** the QR now carries the group's exact channel (`f=<MHz>`), so an
+  Android 10+ receiver scans one channel instead of a whole band. The 5 GHz try is cut to **3 s**. The band check
+  before the group is created now takes at most 1.5 s (0.3 s after the first answer), and the sender polls for
+  the fallback signal about every 1 s. Android 8/9 receivers always advertise `5g=0`: their plain Wi-Fi join is
+  too slow for a 3 s try, so they get 2.4 GHz straight away.
+- [x] **Automatic fallback (was 7 s, now 3 s):** if the receiver's 5 GHz join isn't done in 7 s, it sets TXT `fb=1`.
   The sender, which keeps discovering while it waits, recreates the group on 2.4 GHz with the same name and
   password, so the QR and code already shown stay valid. The receiver then retries on any band for 25 s.
   The 5 GHz group is also dropped for 2.4 GHz if it can't be created at all.

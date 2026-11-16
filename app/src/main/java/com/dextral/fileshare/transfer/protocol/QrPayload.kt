@@ -33,6 +33,8 @@ data class QrPayload(
     val viaP2p: Boolean = false,
     /** The group runs on 5 GHz (both phones said they can); the sender drops to 2.4 GHz if the join stalls. */
     val band5: Boolean = false,
+    /** The group's channel in MHz (0 = unknown): the receiver scans only that channel, so it joins much faster. */
+    val freqMhz: Int = 0,
 ) {
     val needsWifiJoin: Boolean get() = security != WifiSecurity.NONE && !ssid.isNullOrEmpty()
 
@@ -49,6 +51,7 @@ data class QrPayload(
             if (senderName.isNotEmpty()) add("n" to senderName)
             if (viaP2p) add("m" to "p2p")
             if (band5) add("b" to "5")
+            if (freqMhz > 0) add("f" to freqMhz.toString())
         }
         return SCHEME_PREFIX + params.joinToString("&") { (k, v) -> "$k=${enc(v)}" }
     }
@@ -80,6 +83,7 @@ data class QrPayload(
                 senderName = params["n"].orEmpty(),
                 viaP2p = params["m"] == "p2p",
                 band5 = params["b"] == "5",
+                freqMhz = params["f"]?.toIntOrNull()?.takeIf { it in 2400..7200 } ?: 0,
             )
         }
 

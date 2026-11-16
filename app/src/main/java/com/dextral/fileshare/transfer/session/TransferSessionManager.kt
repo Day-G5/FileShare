@@ -184,7 +184,7 @@ class TransferSessionManager(
             viaP2p = direct,
             // No QR to say which band the group uses: if we can do 5 GHz, join on any band with the
             // 7 s fallback (a 2.4 GHz group is found just as fast).
-            band5 = direct && this.direct.supports5Ghz,
+            band5 = direct && this.direct.canJoin && this.direct.supports5Ghz,
         )
         ConnectLog.start("code entry ssid=${name ?: "-"} p2p=$direct address=${host ?: "-"}", appContext)
         begin(SessionRole.RECEIVE)
@@ -365,6 +365,7 @@ class TransferSessionManager(
             senderName = deviceName,
             viaP2p = net.p2p,
             band5 = net.band5,
+            freqMhz = if (net.p2p) net.freqMhz else 0,
         )
         val pcUrl = shortUrl(net.hosts.first(), ep.port)
         val pcQr = "$pcUrl/?${Protocol.TOKEN_PARAM}=${ep.token}"
@@ -520,7 +521,7 @@ class TransferSessionManager(
     private suspend fun wantFiveGhz(): Boolean {
         if (android.os.Build.VERSION.SDK_INT < 29 || !direct.supports5Ghz) return false
         status("Looking for the other phone…")
-        val rx = direct.findReceivers(timeoutMs = 3_000)
+        val rx = direct.findReceivers(timeoutMs = 1_500, settleMs = 300)
         ConnectLog.mark("band check: ${rx.size} receiver(s), 5g=${rx.map { it["5g"] }}")
         status("Creating connection…")
         return rx.isNotEmpty() && rx.all { it["5g"] == "1" }
@@ -533,7 +534,7 @@ class TransferSessionManager(
     private suspend fun watchBandFallback(net: NetChoice) {
         val info = net.info ?: return
         while (_state.value.phase == SessionPhase.WAITING_FOR_PEER && !_state.value.peerConnected) {
-            val rx = direct.findReceivers(timeoutMs = 2_000, settleMs = 200)
+            val rx = direct.findReceivers(timeoutMs = 1_000, settleMs = 100)
             if (rx.any { it["fb"] == "1" } && _state.value.phase == SessionPhase.WAITING_FOR_PEER && !_state.value.peerConnected) {
                 ConnectLog.mark("receiver asked for 2.4 GHz: recreating group")
                 status("Switching to 2.4 GHz…")
@@ -548,7 +549,7 @@ class TransferSessionManager(
                 }
                 return
             }
-            delay(1_000)
+            delay(200)
         }
     }
 
@@ -715,7 +716,7 @@ class TransferSessionManager(
                     if (qr.band5 && !(qr.viaP2p && direct.canJoin)) {
                         // Not tried over Wi-Fi Direct (Android 8/9): same 7 s 5 GHz limit, then ask for 2.4 GHz.
                         try {
-                            joiner.join(qr, timeoutMs = BAND5_JOIN_MS)
+                            joiner.join(qr, timeoutMs = LEGACY_BAND5_JOIN_MS)
                         } catch (e: com.dextral.fileshare.transfer.net.WifiJoinException) {
                             requestBandFallback()
                             joiner.join(qr)
@@ -821,13 +822,14 @@ class TransferSessionManager(
         return try {
             if (qr.band5) {
                 try {
-                    direct.join(qr.ssid!!, qr.password, timeoutMs = BAND5_JOIN_MS, anyBand = true)
+                    direct.join(qr.ssid!!, qr.password, timeoutMs = BAND5_JOIN_MS, anyBand = true, freqMhz = qr.freqMhz)
                 } catch (e: com.dextral.fileshare.transfer.net.WifiJoinException) {
                     requestBandFallback()
-                    direct.join(qr.ssid!!, qr.password, timeoutMs = 25_000, anyBand = true)
+                    // The sender recreates the group on 2.4 GHz (new channel): scan just that band.
+                    direct.join(qr.ssid!!, qr.password, timeoutMs = 25_000)
                 }
             } else {
-                direct.join(qr.ssid!!, qr.password)
+                direct.join(qr.ssid!!, qr.password, freqMhz = qr.freqMhz)
             }
             true
         } catch (e: CancellationException) {
@@ -955,6 +957,9 @@ class TransferSessionManager(
         /** "http://192.168.1.5:8080" (no path, no token; ":80" omitted). */
         fun shortUrl(host: String, port: Int) = if (port == 80) "http://$host" else "http://$host:$port"
         private fun itemId(i: Int) = "f$i"
-        private const val BAND5_JOIN_MS = 7_000L
+        /** A one-channel Wi-Fi Direct join normally forms the group in 1–2 s; past 3 s, drop to 2.4 GHz. */
+        private const val BAND5_JOIN_MS = 3_000L
+        /** Android 8/9 plain Wi-Fi join (rare here: they advertise 2.4 GHz only). */
+        private const val LEGACY_BAND5_JOIN_MS = 7_000L
     }
 }

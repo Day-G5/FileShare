@@ -115,16 +115,20 @@ class WifiDirect(context: Context) {
      * timeout so the caller can fall back to a plain Wi-Fi join.
      */
     @SuppressLint("MissingPermission")
-    suspend fun join(ssid: String, passphrase: String, timeoutMs: Long = 30_000, anyBand: Boolean = false): String {
+    suspend fun join(ssid: String, passphrase: String, timeoutMs: Long = 30_000, anyBand: Boolean = false, freqMhz: Int = 0): String {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         val m = manager ?: throw WifiJoinException("Wi-Fi Direct unavailable")
         removeQuietly()
         val config = WifiP2pConfig.Builder()
             .setNetworkName(ssid)
             .setPassphrase(passphrase)
-            .setGroupOperatingBand(if (anyBand) WifiP2pConfig.GROUP_OWNER_BAND_AUTO else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+            .apply {
+                // A known channel means a one-channel scan instead of a full band scan: the biggest join speedup.
+                if (freqMhz > 0) setGroupOperatingFrequency(freqMhz)
+                else setGroupOperatingBand(if (anyBand) WifiP2pConfig.GROUP_OWNER_BAND_AUTO else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+            }
             .build()
-        ConnectLog.mark("p2p connect requested (${if (anyBand) "any band" else "2.4 GHz"}, ${timeoutMs}ms)")
+        ConnectLog.mark("p2p connect requested (${if (freqMhz > 0) "$freqMhz MHz" else if (anyBand) "any band" else "2.4 GHz"}, ${timeoutMs}ms)")
         val err = action { m.connect(ch(), config, it) }
         if (err != null) throw WifiJoinException("Wi-Fi Direct connect failed (${reason(err)})")
         isActive = true
@@ -163,7 +167,9 @@ class WifiDirect(context: Context) {
     suspend fun advertiseReceiver(fallback: Boolean = false) {
         val m = manager ?: return
         if (!canHost) return
-        val txt = mapOf("v" to "1", "5g" to if (supports5Ghz) "1" else "0", "fb" to if (fallback) "1" else "0")
+        // Android 8/9 join as plain Wi-Fi, which is too slow for a 3 s 5 GHz try: they always ask for 2.4 GHz.
+        val five = supports5Ghz && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val txt = mapOf("v" to "1", "5g" to if (five) "1" else "0", "fb" to if (fallback) "1" else "0")
         val info = android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo.newInstance("FileShare", SERVICE_TYPE, txt)
         action { m.clearLocalServices(ch(), it) }
         val err = action { m.addLocalService(ch(), info, it) }
