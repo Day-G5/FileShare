@@ -22,7 +22,7 @@ import kotlin.coroutines.resume
  * A Wi-Fi Direct group this phone owns: SSID/passphrase for the QR, plus our address in it.
  * [fixedCredentials] is false on Android 8/9, where the system picks a random name and password.
  */
-data class P2pGroupInfo(val info: HotspotInfo, val hosts: List<String>, val fixedCredentials: Boolean)
+data class P2pGroupInfo(val info: HotspotInfo, val hosts: List<String>, val fixedCredentials: Boolean, val freqMhz: Int = 0)
 
 /**
  * Xender-style fast path (Android 10+). The sender creates a Wi-Fi Direct group with a fixed
@@ -96,7 +96,7 @@ class WifiDirect(context: Context) {
         ConnectLog.mark("p2p group formed iface=${group.`interface`} freqMHz=$freq")
         val hosts = awaitOwnAddress(group.`interface`)
         ConnectLog.mark("p2p group address ${hosts.joinToString()}")
-        return P2pGroupInfo(HotspotInfo(group.networkName, group.passphrase, WifiSecurity.WPA2), hosts, fixed)
+        return P2pGroupInfo(HotspotInfo(group.networkName, group.passphrase, WifiSecurity.WPA2), hosts, fixed, freq.coerceAtLeast(0))
     }
 
     /** Our IPv4 on the group interface (normally 192.168.49.1); takes a moment after formation. */
@@ -149,6 +149,11 @@ class WifiDirect(context: Context) {
         ConnectLog.mark("p2p: no own address seen yet, trying anyway")
         return owner
     }
+
+    /** Frequency of the group we're in (Android 10+), 0 if unknown. */
+    @SuppressLint("MissingPermission")
+    suspend fun currentFrequencyMhz(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) requestGroup()?.frequency ?: 0 else 0
 
     /** Leaves or removes our group. Safe to call repeatedly. */
     fun stop() {

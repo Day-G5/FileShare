@@ -226,6 +226,13 @@ class TransferSessionManager(
         throw IllegalStateException("Couldn't reach the sender on this network. Check that it is still sharing.")
     }
 
+    /** Receiver: band of the link we joined (Wi-Fi Direct group, or the Wi-Fi connection). */
+    @Suppress("DEPRECATION")
+    private suspend fun linkFrequency(network: android.net.Network?): Int {
+        if (network == null && direct.isActive) return direct.currentFrequencyMhz()
+        return runCatching { appContext.getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo?.frequency ?: 0 }.getOrDefault(0)
+    }
+
     @Suppress("DEPRECATION")
     private fun gatewayAddress(): String? = runCatching {
         val g = appContext.getSystemService(android.net.wifi.WifiManager::class.java).dhcpInfo?.gateway ?: 0
@@ -366,6 +373,7 @@ class TransferSessionManager(
                 networkPassword = net.info?.password,
                 usingHotspot = net.info != null,
                 networkFixed = net.fixedCredentials,
+                bandMhz = net.freqMhz,
                 networkRandomEachTime = net.p2p && !net.fixedCredentials && ep.role == SessionRole.PC_SHARE,
                 networkMode = if (net.info != null) NetworkMode.HOTSPOT else NetworkMode.WIFI,
                 statusMessage = note,
@@ -422,6 +430,7 @@ class TransferSessionManager(
         val p2p: Boolean = false,
         /** Name/password are the remembered ones (Android 10+ Wi-Fi Direct), not new random ones. */
         val fixedCredentials: Boolean = false,
+        val freqMhz: Int = 0,
     )
 
     private suspend fun chooseNetwork(role: SessionRole, requested: NetworkMode?): NetChoice {
@@ -455,7 +464,7 @@ class TransferSessionManager(
                             val g = if (pc) direct.createGroup(networkPrefs.pcNetworkName, networkPrefs.pcPassword) else direct.createGroup()
                             return NetChoice(
                                 g.info, g.hosts, null, firstError?.let { "$it. Using a direct connection instead." },
-                                p2p = true, fixedCredentials = pc && g.fixedCredentials,
+                                p2p = true, fixedCredentials = pc && g.fixedCredentials, freqMhz = g.freqMhz,
                             )
                         } catch (e: CancellationException) {
                             throw e
@@ -511,7 +520,10 @@ class TransferSessionManager(
 
     private fun serverListener(role: SessionRole) = object : ServerListener {
         override fun onManifestRequested(remote: String) {
-            if (!_state.value.peerConnected) ConnectLog.mark("first manifest request from $remote")
+            if (!_state.value.peerConnected) {
+                ConnectLog.mark("first manifest request from $remote")
+                ConnectLog.markTransferStart()
+            }
             // Browsers poll the manifest every few seconds, so this is also the "PC connected" signal.
             if (_state.value.peerConnected) return
             _state.update {
@@ -651,7 +663,10 @@ class TransferSessionManager(
             if (code != null) qr = resolveByCode(qr, code, opener)
             val (client, manifest) = try {
                 // A freshly joined network can need a few seconds for DHCP/routes on slow phones: retry longer.
-                TransferClient.connectFirst(qr.baseUrls(), qr.token, opener, attempts = if (qr.needsWifiJoin) 6 else 3).also { ConnectLog.mark("first HTTP response (manifest) OK") }
+                TransferClient.connectFirst(qr.baseUrls(), qr.token, opener, attempts = if (qr.needsWifiJoin) 6 else 3).also {
+                    ConnectLog.mark("first HTTP response (manifest) OK")
+                    ConnectLog.markTransferStart()
+                }
             } catch (e: com.dextral.fileshare.transfer.client.TransferException) {
                 if (qr.needsWifiJoin || e.message?.contains("token") == true) throw e
                 // Same-Wi-Fi mode: most failures are "not on the same network" or router client isolation.
@@ -662,6 +677,7 @@ class TransferSessionManager(
                 )
             }
             val peer = manifest.sender.ifEmpty { qr.senderName }
+            if (qr.needsWifiJoin) linkFrequency(network).takeIf { it > 0 }?.let { f -> _state.update { it.copy(bandMhz = f) } }
             _state.update { st ->
                 st.copy(
                     phase = SessionPhase.TRANSFERRING,
@@ -806,6 +822,7 @@ class TransferSessionManager(
 
     private fun finish(phase: SessionPhase, error: String? = null) {
         if (!_state.value.phase.isActive) return
+        _state.value.let { ConnectLog.logRate(it.doneBytes, it.bandMhz) }
         teardown()
         _state.update { it.copy(phase = phase, error = error, statusMessage = null, speedBps = 0) }
     }

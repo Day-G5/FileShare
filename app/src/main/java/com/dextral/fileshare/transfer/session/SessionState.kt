@@ -55,6 +55,8 @@ data class SessionState(
     val networkName: String? = null,
     val networkPassword: String? = null,
     val usingHotspot: Boolean = false,
+    /** Wi-Fi frequency of the link to the peer in MHz (0 = unknown), for the "5 GHz" / "2.4 GHz" hint. */
+    val bandMhz: Int = 0,
     /** PC share: the remembered Wi-Fi Direct name/password (Android 10+); the PC can save the network. */
     val networkFixed: Boolean = false,
     /** PC share on Android 8/9 over Wi-Fi Direct: the system picks a new name/password every time. */

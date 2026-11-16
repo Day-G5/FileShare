@@ -40,6 +40,23 @@ Since 6b49dfa an Android 9 sender still uses LOHS and an Android 9 receiver uses
 - Location services must be ON on Android 8–12 for scans and peer discovery. Detect it and prompt up front.
 - P2P discovery stops after about 2 minutes on many devices: restart it while the Nearby screen is open.
 
+## 0b. 5 GHz when both phones support it (speed)
+- [x] **Show and measure:** the transfer screen shows "Fast 5 GHz link" or "2.4 GHz link" when the band is known
+  (a Wi-Fi Direct group on Android 10+, or the receiver's Wi-Fi connection). `FSConnect` logs the average
+  `MB/s` and band at the end of each session, timed from the first manifest so connect time is left out.
+- [ ] **Negotiate the band:** this depends on phase 2 (Nearby). With the QR or code flow, the sender creates the
+  group *before* it knows anything about the receiver, so it can't decide on a 5 GHz group alone. Plan:
+  - Both sides advertise `5g=1` in the DNS-SD TXT record (`WifiManager.is5GHzBandSupported()`, and
+    `WifiP2pManager` 5 GHz support where it can be detected).
+  - When both say yes, a sender on API 29+ (re)creates the group with `GROUP_OWNER_BAND_5GHZ` before the
+    receiver connects.
+  - Otherwise use 2.4 GHz.
+  - A QR-only alternative is an "upgrade" step: the receiver reports `5g=1` in its first request, then both
+    sides move to a new 5 GHz group. That costs a second join, which is risky on weak phones, so it is not planned.
+- [ ] **Automatic fallback:** if the 5 GHz join doesn't finish within about 15 s, the sender recreates the group
+  on 2.4 GHz and the receiver retries.
+- Android 8/9 senders: the system picks the band. The receiver already handles either.
+
 ## 1. [x] Share to PC: persistent network name and password
 Done: on Android 10+, "Create hotspot" for PC is the Wi-Fi Direct group `DIRECT-FS-FileShare` with a saved 8-digit password, editable on the network choice screen; the URL shows as the address to bookmark. On Android 8/9 the system picks a random name and password, and the UI says so. Still to check on real hardware: Windows joining a `DIRECT-` group.
 

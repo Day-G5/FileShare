@@ -358,6 +358,12 @@ private fun ProgressContent(state: SessionState, onStop: () -> Unit, onDone: () 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             state.peerName?.let { Text(stringResource(R.string.peer_label, it), style = MaterialTheme.typography.bodyMedium) }
+            if (state.bandMhz > 0) {
+                Text(
+                    stringResource(if (state.bandMhz >= 4900) R.string.band_5ghz else R.string.band_24ghz),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary,
+                )
+            }
             if (terminal) {
                 Text(
                     when (state.phase) {
