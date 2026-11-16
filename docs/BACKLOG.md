@@ -3,6 +3,43 @@
 Not started. These overlap with the Wi-Fi Direct connect path (`transfer/net/WifiDirect.kt`, commit 6b49dfa),
 so they build on it instead of on the local-only hotspot (LOHS).
 
+## 0. No-QR phone-to-phone connect (priority: the user's pair can't scan QR codes)
+Context: the user's phone is an Oppo A12 (ColorOS 6.1.2, Android 9 / API 28). The other phone is weaker and its
+camera can't scan QR codes. On API 28 neither `WifiP2pConfig.Builder` nor `WifiNetworkSpecifier` exists.
+Since 6b49dfa an Android 9 sender still uses LOHS and an Android 9 receiver uses the legacy `WifiConfiguration` join.
+
+**Phase 1: network list plus code (works on API 26+, no camera, smallest change)**
+- Sender on API 26–28: create a Wi-Fi Direct group with legacy `createGroup(channel, listener)`. The framework
+  picks the name (`DIRECT-xy-…`), the passphrase and usually 2.4 GHz; read them from `requestGroupInfo`. On API
+  29+, keep the 2.4 GHz `WifiP2pConfig.Builder` group with name `DIRECT-FS-<4>` and an 8-digit numeric passphrase.
+  LOHS stays the last fallback.
+- The sender screen shows, large, beside the QR: the network name, the password, and a 4–6 digit **code**.
+  The code is the HTTP PIN and reuses `PinGate`, as PC share does.
+- Receiver "Connect without QR": scan Wi-Fi with location on (needed on Android 9; allow for the 4 scans/2 min
+  throttle on 9+) and list the `DIRECT-` networks first. The user taps one, then types the password and the code.
+  - Join: legacy `WifiConfiguration` on API ≤ 28. On API ≥ 29, use `WifiP2pManager.connect` with
+    `WifiP2pConfig.Builder`, falling back to the specifier.
+  - Host: `192.168.49.1` for a `DIRECT-` network. For LOHS, use the DHCP gateway (`WifiManager.dhcpInfo.gateway`).
+  - Port 8080 is fixed, with fallbacks. Then authenticate with the code (PIN) instead of the token.
+- Protocol change: phone clients also accept PIN login; the manifest and file endpoints accept the session cookie.
+
+**Phase 2: "Nearby" list (Xender-style, no typing)**
+- Sender: register a Wi-Fi Direct DNS-SD service (`_fileshare._tcp`, with TXT `name`, `v`) and keep peer
+  discovery running.
+- Receiver: `discoverServices` and show FileShare phones in a Nearby list. On tap, `connect(WifiP2pConfig(deviceAddress))`.
+  The sender sees the system invitation dialog and accepts. This is the legacy invite path and works on 8/9.
+  After the group forms, HTTP goes to the group owner's address. Who is group owner is negotiated (set the
+  sender's `groupOwnerIntent` = 15). If the receiver ends up as group owner, the sender has to connect back,
+  so keep the sender as group owner.
+- The token arrives over a small TXT record or an unauthenticated `/api/hello` on the P2P link, accepted only
+  after the user confirms on the sender.
+
+**ColorOS / low-end notes**
+- Run all discovery and group work from the foreground service (`connectedDevice`). ColorOS 6 kills
+  background apps.
+- Location services must be ON on Android 8–12 for scans and peer discovery. Detect it and prompt up front.
+- P2P discovery stops after about 2 minutes on many devices: restart it while the Nearby screen is open.
+
 ## 1. Share to PC: persistent network name and password
 - LOHS credentials are random and an app can't set them. Wi-Fi Direct credentials can be set.
 - Move PC share's hotspot mode to `WifiDirect.createGroup(name, passphrase)`, with a persistent name such as
