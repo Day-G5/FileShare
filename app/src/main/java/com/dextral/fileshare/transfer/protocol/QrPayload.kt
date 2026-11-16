@@ -18,7 +18,7 @@ enum class WifiSecurity(val code: String) {
 
 /**
  * Everything encoded in the sender's QR code.
- * Format: `fileshare://v1?s=<ssid>&p=<pass>&sec=<wpa2|wpa3|open|none>&h=<ip1,ip2>&o=<port>&t=<token>&n=<name>`
+ * Format: `fileshare://v1?s=<ssid>&p=<pass>&sec=<wpa2|wpa3|open|none>&h=<ip1,ip2>&o=<port>&t=<token>&n=<name>[&m=p2p]`
  */
 data class QrPayload(
     val ssid: String?,
@@ -29,6 +29,8 @@ data class QrPayload(
     val port: Int,
     val token: String,
     val senderName: String = "",
+    /** The SSID is the sender's Wi-Fi Direct group: Android 10+ receivers join via WifiP2pManager. */
+    val viaP2p: Boolean = false,
 ) {
     val needsWifiJoin: Boolean get() = security != WifiSecurity.NONE && !ssid.isNullOrEmpty()
 
@@ -43,6 +45,7 @@ data class QrPayload(
             add("o" to port.toString())
             add("t" to token)
             if (senderName.isNotEmpty()) add("n" to senderName)
+            if (viaP2p) add("m" to "p2p")
         }
         return SCHEME_PREFIX + params.joinToString("&") { (k, v) -> "$k=${enc(v)}" }
     }
@@ -72,6 +75,7 @@ data class QrPayload(
                 port = port,
                 token = token,
                 senderName = params["n"].orEmpty(),
+                viaP2p = params["m"] == "p2p",
             )
         }
 

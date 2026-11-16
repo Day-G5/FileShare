@@ -29,6 +29,16 @@ class QrPayloadTest {
         val d = QrPayload.decode(p.encode())!!
         assertFalse(d.needsWifiJoin)
         assertEquals(listOf("http://192.168.1.20:8765"), d.baseUrls())
+        assertFalse(d.viaP2p)
+    }
+
+    @Test
+    fun wifiDirectFlagRoundTrips() {
+        val p = QrPayload("DIRECT-FS-ab12", "secretpass", WifiSecurity.WPA2, listOf("192.168.49.1"), 8765, "tok", viaP2p = true)
+        val d = QrPayload.decode(p.encode())!!
+        assertEquals(true, d.viaP2p)
+        assertEquals("DIRECT-FS-ab12", d.ssid)
+        assertEquals(true, d.needsWifiJoin)
     }
 
     @Test

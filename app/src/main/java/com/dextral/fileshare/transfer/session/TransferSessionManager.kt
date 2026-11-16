@@ -13,6 +13,8 @@ import com.dextral.fileshare.transfer.net.NetworkAddresses
 import com.dextral.fileshare.transfer.net.NetworkMode
 import com.dextral.fileshare.transfer.net.NetworkPlanner
 import com.dextral.fileshare.transfer.net.WifiJoiner
+import com.dextral.fileshare.transfer.net.WifiDirect
+import com.dextral.fileshare.transfer.net.ConnectLog
 import com.dextral.fileshare.transfer.protocol.Hashing
 import com.dextral.fileshare.transfer.protocol.PinGate
 import com.dextral.fileshare.transfer.protocol.Hashing.toHex
@@ -58,6 +60,7 @@ class TransferSessionManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val hotspot = HotspotController(appContext)
     private val joiner = WifiJoiner(appContext)
+    private val direct = WifiDirect(appContext)
     private val store = ReceivedFileStore(appContext)
 
     private val _state = MutableStateFlow(SessionState())
@@ -148,6 +151,7 @@ class TransferSessionManager(
     fun startReceive(qrContent: String): Boolean {
         val qr = QrPayload.decode(qrContent) ?: return false
         if (_state.value.phase.isActive) return false
+        ConnectLog.start("QR scanned sec=${qr.security} p2p=${qr.viaP2p} hosts=${qr.hosts.joinToString()}", appContext)
         begin(SessionRole.RECEIVE)
         job = launchSession { runReceive(qr) }
         return true
@@ -200,6 +204,7 @@ class TransferSessionManager(
 
     private fun startServing(role: SessionRole, sources: List<ShareSource>, mode: NetworkMode?) {
         if (_state.value.phase.isActive) return
+        ConnectLog.start("serve start role=$role mode=${mode ?: "default"} files=${sources.size}", appContext)
         lastServing = ServingRequest(role, sources, mode)
         autoRestartsLeft = 1
         begin(role)
@@ -227,6 +232,7 @@ class TransferSessionManager(
 
             // 2. Network: the chosen mode (default: current Wi-Fi if connected), the other as fallback.
             val net = chooseNetwork(role, mode)
+            ConnectLog.mark("network chosen: ${if (net.p2p) "wifi-direct" else if (net.info != null) "local-only hotspot" else "current wifi"} hosts=${net.hosts.joinToString()}")
 
             // 3. Server.
             // Full token travels only inside QR codes; browsers that type the short URL use the PIN.
@@ -245,6 +251,7 @@ class TransferSessionManager(
             )
             server = srv // set before start so teardown() can always stop it
             withContext(Dispatchers.IO) { srv.start() }
+            ConnectLog.mark("server listening on port ${srv.port}")
             ensureActiveSession()
             endpoint = Endpoint(role, token, srv.port, pin)
             publishEndpoint(net, phase = SessionPhase.WAITING_FOR_PEER)
@@ -268,6 +275,7 @@ class TransferSessionManager(
             port = ep.port,
             token = ep.token,
             senderName = deviceName,
+            viaP2p = net.p2p,
         )
         val pcUrl = shortUrl(net.hosts.first(), ep.port)
         val pcQr = "$pcUrl/?${Protocol.TOKEN_PARAM}=${ep.token}"
@@ -285,6 +293,7 @@ class TransferSessionManager(
                 statusMessage = note,
             )
         }
+        ConnectLog.mark("QR shown")
     }
 
     /**
@@ -326,7 +335,14 @@ class TransferSessionManager(
         job?.cancel()
     }
 
-    private class NetChoice(val info: HotspotInfo?, val hosts: List<String>, val lanName: String?, val note: String?)
+    private class NetChoice(
+        val info: HotspotInfo?,
+        val hosts: List<String>,
+        val lanName: String?,
+        val note: String?,
+        /** [info] is our Wi-Fi Direct group, not a local-only hotspot. */
+        val p2p: Boolean = false,
+    )
 
     private suspend fun chooseNetwork(role: SessionRole, requested: NetworkMode?): NetChoice {
         val onWifi = hotspot.isOnWifi()
@@ -346,7 +362,20 @@ class TransferSessionManager(
                     if (firstError == null) firstError = "Couldn't get this phone's Wi-Fi address"
                 }
                 NetworkMode.HOTSPOT -> {
-                    status("Starting hotspot…")
+                    status("Creating connection…")
+                    // Phone-to-phone: a 2.4 GHz Wi-Fi Direct group first (fast, joinable by low-end phones),
+                    // the local-only hotspot as fallback. PC share keeps the hotspot (PCs join it as plain Wi-Fi).
+                    if (role == SessionRole.SEND && direct.isUsable) {
+                        try {
+                            val g = direct.createGroup()
+                            return NetChoice(g.info, g.hosts, null, firstError?.let { "$it. Using a direct connection instead." }, p2p = true)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ConnectLog.mark("p2p group failed: ${e.message}; falling back to local-only hotspot")
+                            direct.stop()
+                        }
+                    }
                     try {
                         val info = hotspot.start()
                         val hosts = hotspot.awaitHotspotAddresses()
@@ -380,6 +409,7 @@ class TransferSessionManager(
 
     private fun serverListener(role: SessionRole) = object : ServerListener {
         override fun onManifestRequested(remote: String) {
+            if (!_state.value.peerConnected) ConnectLog.mark("first manifest request from $remote")
             // Browsers poll the manifest every few seconds, so this is also the "PC connected" signal.
             if (_state.value.peerConnected) return
             _state.update {
@@ -500,19 +530,24 @@ class TransferSessionManager(
         try {
             val network = if (qr.needsWifiJoin) {
                 _state.update { it.copy(phase = SessionPhase.CONNECTING, statusMessage = "Joining ${qr.ssid}…", networkName = qr.ssid) }
-                joiner.join(qr)
+                if (joinDirect(qr)) null else {
+                    status("Joining ${qr.ssid} as Wi-Fi…")
+                    joiner.join(qr)
+                }
             } else {
                 _state.update { it.copy(phase = SessionPhase.CONNECTING, statusMessage = "Connecting to ${qr.senderName.ifEmpty { "sender" }}…") }
                 null
             }
-            status("Connecting to ${qr.senderName.ifEmpty { "sender" }}…")
+            val who = qr.senderName.ifEmpty { "sender" }
+            status(if (qr.needsWifiJoin) "Connected. Contacting $who…" else "Connecting to $who…")
             val opener: (java.net.URL) -> HttpURLConnection = if (network != null) {
                 { url -> network.openConnection(url) as HttpURLConnection }
             } else {
                 { url -> url.openConnection() as HttpURLConnection }
             }
             val (client, manifest) = try {
-                TransferClient.connectFirst(qr.baseUrls(), qr.token, opener)
+                // A freshly joined network can need a few seconds for DHCP/routes on slow phones: retry longer.
+                TransferClient.connectFirst(qr.baseUrls(), qr.token, opener, attempts = if (qr.needsWifiJoin) 6 else 3).also { ConnectLog.mark("first HTTP response (manifest) OK") }
             } catch (e: com.dextral.fileshare.transfer.client.TransferException) {
                 if (qr.needsWifiJoin || e.message?.contains("token") == true) throw e
                 // Same-Wi-Fi mode: most failures are "not on the same network" or router client isolation.
@@ -582,6 +617,24 @@ class TransferSessionManager(
     // ------------------------------------------------------------------ plumbing
 
     /** Best-effort notification to the sender; retried briefly, never fails the session. */
+    /**
+     * Android 10+ receiver and a Wi-Fi Direct sender: join through WifiP2pManager (no approval
+     * dialog, no scan throttling). Returns false if the caller should join as plain Wi-Fi instead.
+     */
+    private suspend fun joinDirect(qr: QrPayload): Boolean {
+        if (!qr.viaP2p || qr.password.isNullOrEmpty() || !direct.isUsable) return false
+        return try {
+            direct.join(qr.ssid!!, qr.password)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            ConnectLog.mark("p2p join failed: ${e.message}; falling back to Wi-Fi join")
+            direct.stop()
+            false
+        }
+    }
+
     private suspend fun retrying(block: suspend () -> Unit) {
         repeat(3) { attempt ->
             try {
@@ -660,6 +713,7 @@ class TransferSessionManager(
         endpoint = null
         hotspot.stop()
         joiner.leave()
+        direct.stop()
     }
 
     private fun logHistory(record: HistoryRecord, key: String) {

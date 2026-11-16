@@ -32,11 +32,14 @@ class WifiJoiner(context: Context) {
     var network: Network? = null
         private set
 
-    suspend fun join(qr: QrPayload, timeoutMs: Long = 45_000): Network {
+    suspend fun join(qr: QrPayload, timeoutMs: Long = 60_000): Network {
         require(qr.needsWifiJoin)
         leave()
+        ConnectLog.mark("wifi join requested ssid=${qr.ssid} sec=${qr.security} api=${if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "specifier" else "legacy"}")
         val net = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) joinWithSpecifier(qr, timeoutMs) else joinLegacy(qr, timeoutMs)
-        connectivity.bindProcessToNetwork(net)
+        ConnectLog.mark("wifi network available")
+        val bound = connectivity.bindProcessToNetwork(net)
+        ConnectLog.mark("bindProcessToNetwork=$bound")
         network = net
         return net
     }
@@ -97,6 +100,7 @@ class WifiJoiner(context: Context) {
                     }
 
                     override fun onUnavailable() {
+                        ConnectLog.mark("wifi request onUnavailable (declined, not found, or timed out by system)")
                         if (cont.isActive) {
                             cont.resumeWith(Result.failure(WifiJoinException("Connection to the sender's Wi-Fi was declined or failed")))
                         }
@@ -111,6 +115,7 @@ class WifiJoiner(context: Context) {
             }
         }
     } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+        ConnectLog.mark("wifi join timed out after ${timeoutMs}ms")
         leave()
         throw WifiJoinException("Timed out joining the sender's Wi-Fi")
     } catch (e: WifiJoinException) {

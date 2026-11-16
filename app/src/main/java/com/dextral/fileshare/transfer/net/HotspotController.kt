@@ -127,6 +127,7 @@ class HotspotController(context: Context) {
             throw HotspotException("Hotspot start was superseded")
         }
         reservation = r
+        ConnectLog.mark("LOHS started")
         return try {
             readInfo(r)
         } catch (e: Exception) {
@@ -164,6 +165,8 @@ class HotspotController(context: Context) {
                 SoftApConfiguration.SECURITY_TYPE_WPA3_SAE -> WifiSecurity.WPA3
                 else -> WifiSecurity.WPA2 // WPA2 and WPA3 transition mode both accept WPA2 clients
             }
+            // The band isn't public API; `adb shell dumpsys wifi` shows the SoftAp channel.
+            ConnectLog.mark("LOHS config security=${c.securityType} (0=open 1=WPA2 2=WPA3-transition 3=WPA3-only)")
             return HotspotInfo(ssid, c.passphrase, sec)
         }
         val wc = r.wifiConfiguration ?: throw HotspotException("Hotspot started without a configuration")
@@ -209,6 +212,6 @@ class HotspotController(context: Context) {
 
     private companion object {
         const val TAG = "Hotspot"
-        const val START_TIMEOUT_MS = 15_000L
+        const val START_TIMEOUT_MS = 20_000L
     }
 }

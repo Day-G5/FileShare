@@ -32,7 +32,14 @@ Building sources: `ShareSources.fromUri(context, uri)` (photo picker / SAF / Med
 History: `AppContainer.historySink` receives a `HistoryRecord` for each finished file.
 
 ## Protocol
-See `transfer/protocol/Protocol.kt`. QR: `fileshare://v1?s=&p=&sec=&h=ip1,ip2&o=port&t=token&n=name`.
+See `transfer/protocol/Protocol.kt`. QR: `fileshare://v1?s=&p=&sec=&h=ip1,ip2&o=port&t=token&n=name[&m=p2p]`.
+
+Phone-to-phone hotspot mode (`transfer/net/WifiDirect`): on Android 10+ the sender first creates a
+Wi-Fi Direct group `DIRECT-FS-xxxx` forced to 2.4 GHz (WPA2) and sets `m=p2p`; Android 10+ receivers
+join with `WifiP2pManager.connect` (no approval dialog), falling back to `WifiNetworkSpecifier`,
+and 8/9 receivers use the legacy join (the group is a normal WPA2 AP). If the group can't be
+created, the sender falls back to the local-only hotspot. PC share always uses the local-only hotspot.
+Connect timing: `adb logcat -s FSConnect` (`transfer/net/ConnectLog`).
 Token required on every request. `Range` resume, SHA-256 verify, `POST /api/ack/{id}` after save,
 `POST /api/done` when the receiver has finished (sender then completes even if some files failed).
 The sender snapshots each file's size when hashing; if the file changes afterwards it answers 409.
