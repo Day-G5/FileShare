@@ -66,6 +66,10 @@ object AppPackager {
         val c = Canvas(bmp)
         d.setBounds(0, 0, ICON_PX, ICON_PX)
         d.draw(c)
-        ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-    }.getOrNull()
+        try {
+            ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrNull() // runCatching also covers OutOfMemoryError: the item is then sent without an icon
 }

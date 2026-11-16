@@ -202,7 +202,9 @@ class TransferServer(
         override fun serve(session: IHTTPSession): Response {
             val response = try {
                 route(session)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // Throwable, not Exception: an OutOfMemoryError or similar in one request must
+                // fail only that request instead of killing NanoHTTPD's thread and the process.
                 text(Response.Status.INTERNAL_ERROR, "Server error")
             }
             // Any error on a request that may carry a body: close instead of reusing the
@@ -279,11 +281,25 @@ class TransferServer(
 
     /** This app's own APK/APKS for the "Get FileShare for Android" link (built once, on demand). */
     @Synchronized
+    /** Built once: a burst of icon/download requests must not each run a PackageManager lookup. */
     private fun selfItem(): ServedItem? {
         selfCache?.let { return it }
-        val src = runCatching { selfApp?.invoke() }.getOrNull() ?: return null
-        return ServedItem(SELF_ID, src, sha256 = "").also { selfCache = it }
+        synchronized(selfLock) {
+            selfCache?.let { return it }
+            if (selfMissed) return null
+            val src = runCatching { selfApp?.invoke() }.getOrNull()
+            if (src == null) {
+                selfMissed = true
+                return null
+            }
+            return ServedItem(SELF_ID, src, sha256 = "").also { selfCache = it }
+        }
     }
+
+    private val selfLock = Any()
+
+    @Volatile
+    private var selfMissed = false
 
     private fun serveFile(id: String, session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
         val item = itemsById[id] ?: return text(NanoHTTPD.Response.Status.NOT_FOUND, "Unknown item")
@@ -338,7 +354,7 @@ class TransferServer(
             if (body.remaining > 0) throw IOException("Upload ended early")
             listener.onUploadFinished(uploadId, name, length, saved, null)
             text(NanoHTTPD.Response.Status.OK, "saved")
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             listener.onUploadFinished(uploadId, name, length, null, e)
             text(NanoHTTPD.Response.Status.INTERNAL_ERROR, "Upload failed").also { it.closeConnection(true) }
         }
