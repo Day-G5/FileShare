@@ -38,7 +38,14 @@ Phone-to-phone hotspot mode (`transfer/net/WifiDirect`): on Android 10+ the send
 Wi-Fi Direct group `DIRECT-FS-xxxx` forced to 2.4 GHz (WPA2) and sets `m=p2p`; Android 10+ receivers
 join with `WifiP2pManager.connect` (no approval dialog), falling back to `WifiNetworkSpecifier`,
 and 8/9 receivers use the legacy join (the group is a normal WPA2 AP). If the group can't be
-created, the sender falls back to the local-only hotspot. PC share always uses the local-only hotspot.
+created, the sender falls back to the local-only hotspot. Android 8/9 senders also host a group
+(legacy `createGroup`, with a system-chosen random name/password).
+PC share in hotspot mode uses the group `DIRECT-FS-FileShare` with a saved password (`NetworkPrefs`, Android 10+),
+so the URL stays `http://192.168.49.1:8080`. If the phone's own hotspot is on, FileShare serves on it instead.
+
+No-QR receive: the sender shows a 6-digit code (`PinGate`). The receiver joins the network it picked or typed,
+then `POST /api/login {"pin"}` returns the session token (`TransferClient.loginWithCode`), trying
+192.168.49.1 / the DHCP gateway on ports 8080–8083.
 Connect timing: `adb logcat -s FSConnect` (`transfer/net/ConnectLog`).
 Token required on every request. `Range` resume, SHA-256 verify, `POST /api/ack/{id}` after save,
 `POST /api/done` when the receiver has finished (sender then completes even if some files failed).
