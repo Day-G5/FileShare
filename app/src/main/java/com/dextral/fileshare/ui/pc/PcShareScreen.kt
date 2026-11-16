@@ -168,7 +168,7 @@ fun PcShareScreen(container: AppContainer, picker: PickerViewModel, onExit: () -
             ) { padding ->
                 Column(Modifier.padding(padding).fillMaxSize()) {
                     when {
-                        wifi.connected && !started && state.phase == SessionPhase.IDLE -> NetworkChoice(wifi.name, useWifi, { useWifi = it }) {
+                        wifi.connected && !started && state.phase == SessionPhase.IDLE -> NetworkChoice(wifi.name, useWifi, { useWifi = it }, sm.networkPrefs) {
                             begin(if (useWifi) NetworkMode.WIFI else NetworkMode.HOTSPOT)
                         }
                         state.phase == SessionPhase.FAILED -> Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -237,7 +237,15 @@ private fun Header(res: Int) =
     Text(stringResource(res), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
 
 @Composable
-private fun NetworkChoice(wifiName: String?, useWifi: Boolean, onUseWifi: (Boolean) -> Unit, onStart: () -> Unit) {
+private fun NetworkChoice(
+    wifiName: String?,
+    useWifi: Boolean,
+    onUseWifi: (Boolean) -> Unit,
+    prefs: com.dextral.fileshare.transfer.net.NetworkPrefs,
+    onStart: () -> Unit,
+) {
+    var password by remember { mutableStateOf(prefs.pcPassword) }
+    val passwordOk = com.dextral.fileshare.transfer.net.NetworkPrefs.isValidPassword(password)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp)) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(8.dp)) {
@@ -253,8 +261,30 @@ private fun NetworkChoice(wifiName: String?, useWifi: Boolean, onUseWifi: (Boole
         }
         Spacer(Modifier.height(12.dp))
         Text(stringResource(R.string.net_isolation_hint), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (!useWifi) {
+            Spacer(Modifier.height(16.dp))
+            if (Build.VERSION.SDK_INT >= 29) {
+                // The PC saves this network once and reconnects by itself next time.
+                androidx.compose.material3.OutlinedTextField(
+                    value = password, onValueChange = { password = it.take(63) }, singleLine = true,
+                    label = { Text(stringResource(R.string.pc_hotspot_password, prefs.pcNetworkName)) },
+                    isError = !passwordOk,
+                    supportingText = { Text(stringResource(R.string.pc_hotspot_password_hint)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text(stringResource(R.string.pc_hotspot_random), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.start)) }
+        Button(
+            onClick = {
+                if (!useWifi && Build.VERSION.SDK_INT >= 29) prefs.setPcPassword(password)
+                onStart()
+            },
+            enabled = useWifi || passwordOk || Build.VERSION.SDK_INT < 29,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(stringResource(R.string.start)) }
     }
 }
 
@@ -288,6 +318,11 @@ private fun ConnectInfo(state: SessionState) {
                     Text(stringResource(R.string.hotspot_label), style = MaterialTheme.typography.labelLarge)
                     Text(state.networkName, style = MaterialTheme.typography.titleMedium)
                     if (!state.networkPassword.isNullOrBlank()) Text(stringResource(R.string.password_label, state.networkPassword), style = MaterialTheme.typography.bodyMedium)
+                    if (state.networkFixed) {
+                        Text(stringResource(R.string.pc_network_fixed, state.pcUrl.orEmpty()), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (state.networkRandomEachTime) {
+                        Text(stringResource(R.string.pc_hotspot_random), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }

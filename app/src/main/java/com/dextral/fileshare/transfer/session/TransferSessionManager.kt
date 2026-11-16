@@ -61,6 +61,7 @@ class TransferSessionManager(
     private val hotspot = HotspotController(appContext)
     private val joiner = WifiJoiner(appContext)
     private val direct = WifiDirect(appContext)
+    val networkPrefs = com.dextral.fileshare.transfer.net.NetworkPrefs(appContext)
     private val store = ReceivedFileStore(appContext)
 
     private val _state = MutableStateFlow(SessionState())
@@ -364,6 +365,8 @@ class TransferSessionManager(
                 networkName = net.info?.ssid ?: net.lanName,
                 networkPassword = net.info?.password,
                 usingHotspot = net.info != null,
+                networkFixed = net.fixedCredentials,
+                networkRandomEachTime = net.p2p && !net.fixedCredentials && ep.role == SessionRole.PC_SHARE,
                 networkMode = if (net.info != null) NetworkMode.HOTSPOT else NetworkMode.WIFI,
                 statusMessage = note,
             )
@@ -417,6 +420,8 @@ class TransferSessionManager(
         val note: String?,
         /** [info] is our Wi-Fi Direct group, not a local-only hotspot. */
         val p2p: Boolean = false,
+        /** Name/password are the remembered ones (Android 10+ Wi-Fi Direct), not new random ones. */
+        val fixedCredentials: Boolean = false,
     )
 
     private suspend fun chooseNetwork(role: SessionRole, requested: NetworkMode?): NetChoice {
@@ -438,12 +443,17 @@ class TransferSessionManager(
                 }
                 NetworkMode.HOTSPOT -> {
                     status("Creating connection…")
-                    // Phone-to-phone: a 2.4 GHz Wi-Fi Direct group first (fast, joinable by low-end phones),
-                    // the local-only hotspot as fallback. PC share keeps the hotspot (PCs join it as plain Wi-Fi).
-                    if (role == SessionRole.SEND && direct.canHost) {
+                    // A 2.4 GHz Wi-Fi Direct group first (fast, joinable by low-end phones; PCs join it as plain
+                    // Wi-Fi), the local-only hotspot as fallback. PC share keeps one remembered name/password
+                    // (Android 10+) so the PC saves the network and the URL (192.168.49.1) stays the same.
+                    if (direct.canHost) {
                         try {
-                            val g = direct.createGroup()
-                            return NetChoice(g.info, g.hosts, null, firstError?.let { "$it. Using a direct connection instead." }, p2p = true)
+                            val pc = role == SessionRole.PC_SHARE
+                            val g = if (pc) direct.createGroup(networkPrefs.pcNetworkName, networkPrefs.pcPassword) else direct.createGroup()
+                            return NetChoice(
+                                g.info, g.hosts, null, firstError?.let { "$it. Using a direct connection instead." },
+                                p2p = true, fixedCredentials = pc && g.fixedCredentials,
+                            )
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {

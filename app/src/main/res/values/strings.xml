@@ -166,4 +166,9 @@
     <string name="send_code_label">Code</string>
     <string name="send_no_camera_hint">Can’t scan? On the other phone tap Receive → Connect without QR, pick this network, then enter the password and code.</string>
     <string name="send_no_camera_hint_wifi">Can’t scan? On the other phone tap Receive → Connect without QR, tick Same Wi-Fi, enter %1$s and the code.</string>
+    <!-- Share to PC: remembered Wi-Fi Direct network -->
+    <string name="pc_hotspot_password">Password for “%1$s”</string>
+    <string name="pc_hotspot_password_hint">8 or more characters. Stays the same, so your PC remembers the network.</string>
+    <string name="pc_hotspot_random">On this phone (Android 9 or older) the network name and password change every time.</string>
+    <string name="pc_network_fixed">This network and password stay the same. Save them on your PC and bookmark %1$s.</string>
 </resources>

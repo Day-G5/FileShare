@@ -55,6 +55,10 @@ data class SessionState(
     val networkName: String? = null,
     val networkPassword: String? = null,
     val usingHotspot: Boolean = false,
+    /** PC share: the remembered Wi-Fi Direct name/password (Android 10+); the PC can save the network. */
+    val networkFixed: Boolean = false,
+    /** PC share on Android 8/9 over Wi-Fi Direct: the system picks a new name/password every time. */
+    val networkRandomEachTime: Boolean = false,
     /** How the peer reaches us (set once the endpoint is up). */
     val networkMode: com.dextral.fileshare.transfer.net.NetworkMode? = null,
     val peerName: String? = null,

@@ -40,7 +40,9 @@ Since 6b49dfa an Android 9 sender still uses LOHS and an Android 9 receiver uses
 - Location services must be ON on Android 8–12 for scans and peer discovery. Detect it and prompt up front.
 - P2P discovery stops after about 2 minutes on many devices: restart it while the Nearby screen is open.
 
-## 1. Share to PC: persistent network name and password
+## 1. [x] Share to PC: persistent network name and password
+Done: on Android 10+, "Create hotspot" for PC is the Wi-Fi Direct group `DIRECT-FS-FileShare` with a saved 8-digit password, editable on the network choice screen; the URL shows as the address to bookmark. On Android 8/9 the system picks a random name and password, and the UI says so. Still to check on real hardware: Windows joining a `DIRECT-` group.
+
 - LOHS credentials are random and an app can't set them. Wi-Fi Direct credentials can be set.
 - Move PC share's hotspot mode to `WifiDirect.createGroup(name, passphrase)`, with a persistent name such as
   `DIRECT-xx-FileShare` (it must start with `DIRECT-` plus 2 alphanumerics) and a saved password.
