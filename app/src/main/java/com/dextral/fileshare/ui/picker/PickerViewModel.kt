@@ -45,7 +45,8 @@ class AppItem(
     val pkg: String,
     val label: String,
     val size: Long,
-    val icon: ImageBitmap?,
+    /** Loaded lazily per visible row (see [AppIcons]), not for every app up front. */
+    val icon: ImageBitmap? = null,
     val sourceDir: String,
     val splits: List<String>,
 ) {
@@ -212,8 +213,8 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
             if (system && info.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP == 0) continue
             val splits = info.splitSourceDirs?.toList().orEmpty()
             val size = File(info.sourceDir).length() + splits.sumOf { File(it).length() }
-            val icon = runCatching { pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap() }.getOrNull()
-            out += AppItem(info.packageName, r.loadLabel(pm).toString(), size, icon, info.sourceDir, splits)
+
+            out += AppItem(info.packageName, r.loadLabel(pm).toString(), size, null, info.sourceDir, splits)
         }
         // "Share this app": FileShare itself, pinned first.
         val self = runCatching {
@@ -223,7 +224,7 @@ class PickerViewModel(app: Application) : AndroidViewModel(app) {
                 ctx.packageName,
                 ctx.getString(com.dextral.fileshare.R.string.share_this_app) + " (" + ctx.getString(com.dextral.fileshare.R.string.app_name) + ")",
                 File(info.sourceDir).length() + splits.sumOf { File(it).length() },
-                runCatching { pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap() }.getOrNull(),
+                null,
                 info.sourceDir,
                 splits,
             )

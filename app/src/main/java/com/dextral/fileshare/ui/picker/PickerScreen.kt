@@ -124,7 +124,7 @@ private fun AppsTab(vm: PickerViewModel) {
             SelectableRow(
                 selected = "app:${a.pkg}" in sel,
                 onClick = { vm.toggle(Sel.App(a)) },
-                leading = { if (a.icon != null) Image(a.icon, null, Modifier.size(40.dp)) else Spacer(Modifier.size(40.dp)) },
+                leading = { AppIcon(a.pkg) },
                 title = a.label,
                 subtitle = formatSize(a.size),
             )
