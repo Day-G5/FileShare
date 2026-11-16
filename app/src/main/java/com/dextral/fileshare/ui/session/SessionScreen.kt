@@ -199,6 +199,11 @@ fun SessionScreen(kind: SessionKind, container: AppContainer, picker: PickerView
                         rationale = rationale,
                     ) {
                         var manual by remember { mutableStateOf(false) }
+                        // Lets the sender see this phone and whether it can do 5 GHz (band choice).
+                        androidx.compose.runtime.DisposableEffect(Unit) {
+                            sm.startNearbyAdvert()
+                            onDispose { sm.stopNearbyAdvert() }
+                        }
                         if (state.phase == SessionPhase.IDLE) {
                             if (manual) ManualConnect(sm) { manual = false } else ScanContent(sm::startReceive) { manual = true }
                         }

@@ -69,6 +69,7 @@ class TransferSessionManager(
 
     @Volatile
     private var job: Job? = null
+    private var bandFallbackJob: Job? = null
 
     @Volatile
     private var server: TransferServer? = null
@@ -181,6 +182,9 @@ class TransferSessionManager(
             port = Protocol.DEFAULT_PORT,
             token = "",
             viaP2p = direct,
+            // No QR to say which band the group uses: if we can do 5 GHz, join on any band with the
+            // 7 s fallback (a 2.4 GHz group is found just as fast).
+            band5 = direct && this.direct.supports5Ghz,
         )
         ConnectLog.start("code entry ssid=${name ?: "-"} p2p=$direct address=${host ?: "-"}", appContext)
         begin(SessionRole.RECEIVE)
@@ -338,6 +342,7 @@ class TransferSessionManager(
             ensureActiveSession()
             endpoint = Endpoint(role, token, srv.port, pin)
             publishEndpoint(net, phase = SessionPhase.WAITING_FOR_PEER)
+            if (net.band5) bandFallbackJob = scope.launch { watchBandFallback(net) }
             tickProgressWhileActive()
         } catch (e: CancellationException) {
             throw e
@@ -359,6 +364,7 @@ class TransferSessionManager(
             token = ep.token,
             senderName = deviceName,
             viaP2p = net.p2p,
+            band5 = net.band5,
         )
         val pcUrl = shortUrl(net.hosts.first(), ep.port)
         val pcQr = "$pcUrl/?${Protocol.TOKEN_PARAM}=${ep.token}"
@@ -431,6 +437,8 @@ class TransferSessionManager(
         /** Name/password are the remembered ones (Android 10+ Wi-Fi Direct), not new random ones. */
         val fixedCredentials: Boolean = false,
         val freqMhz: Int = 0,
+        /** 5 GHz group: watch for a receiver asking to drop to 2.4 GHz. */
+        val band5: Boolean = false,
     )
 
     private suspend fun chooseNetwork(role: SessionRole, requested: NetworkMode?): NetChoice {
@@ -461,10 +469,21 @@ class TransferSessionManager(
                     if (direct.canHost) {
                         try {
                             val pc = role == SessionRole.PC_SHARE
-                            val g = if (pc) direct.createGroup(networkPrefs.pcNetworkName, networkPrefs.pcPassword) else direct.createGroup()
+                            var band5 = !pc && wantFiveGhz()
+                            val g = if (pc) {
+                                direct.createGroup(networkPrefs.pcNetworkName, networkPrefs.pcPassword)
+                            } else if (band5) {
+                                try {
+                                    direct.createGroup(band5 = true)
+                                } catch (e: com.dextral.fileshare.transfer.net.HotspotException) {
+                                    ConnectLog.mark("5 GHz group failed (${e.message}); using 2.4 GHz")
+                                    band5 = false
+                                    direct.createGroup()
+                                }
+                            } else direct.createGroup()
                             return NetChoice(
                                 g.info, g.hosts, null, firstError?.let { "$it. Using a direct connection instead." },
-                                p2p = true, fixedCredentials = pc && g.fixedCredentials, freqMhz = g.freqMhz,
+                                p2p = true, fixedCredentials = pc && g.fixedCredentials, freqMhz = g.freqMhz, band5 = band5,
                             )
                         } catch (e: CancellationException) {
                             throw e
@@ -493,6 +512,52 @@ class TransferSessionManager(
         }
         throw IllegalStateException("${firstError ?: "No network available"}. Connect to a Wi-Fi network or allow the hotspot and try again.")
     }
+
+    /**
+     * 5 GHz only when this phone (Android 10+) can and every FileShare receiver that answers a short
+     * service discovery (Receive screen open) says it can too. No answer = 2.4 GHz, the safe choice.
+     */
+    private suspend fun wantFiveGhz(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 29 || !direct.supports5Ghz) return false
+        status("Looking for the other phone…")
+        val rx = direct.findReceivers(timeoutMs = 3_000)
+        ConnectLog.mark("band check: ${rx.size} receiver(s), 5g=${rx.map { it["5g"] }}")
+        status("Creating connection…")
+        return rx.isNotEmpty() && rx.all { it["5g"] == "1" }
+    }
+
+    /**
+     * Sender on a 5 GHz group: if a receiver reports its 5 GHz join stalled (after 7 s), recreate the
+     * group on 2.4 GHz with the same name and password, so the QR/code already shown stays valid.
+     */
+    private suspend fun watchBandFallback(net: NetChoice) {
+        val info = net.info ?: return
+        while (_state.value.phase == SessionPhase.WAITING_FOR_PEER && !_state.value.peerConnected) {
+            val rx = direct.findReceivers(timeoutMs = 2_000, settleMs = 200)
+            if (rx.any { it["fb"] == "1" } && _state.value.phase == SessionPhase.WAITING_FOR_PEER && !_state.value.peerConnected) {
+                ConnectLog.mark("receiver asked for 2.4 GHz: recreating group")
+                status("Switching to 2.4 GHz…")
+                try {
+                    val g = direct.createGroup(info.ssid, info.password, band5 = false)
+                    publishEndpoint(NetChoice(g.info, g.hosts, null, null, p2p = true, freqMhz = g.freqMhz), phase = SessionPhase.WAITING_FOR_PEER)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    ConnectLog.mark("2.4 GHz recreate failed: ${e.message}")
+                    failRestartable("Couldn't switch to 2.4 GHz. Tap Restart to share again.")
+                }
+                return
+            }
+            delay(1_000)
+        }
+    }
+
+    /** Receive screen open: let senders see this phone and whether it can do 5 GHz. */
+    fun startNearbyAdvert() {
+        scope.launch { runCatching { direct.advertiseReceiver() } }
+    }
+
+    fun stopNearbyAdvert() = direct.stopAdvertising()
 
     private fun tetheringChoice(role: SessionRole): NetChoice? {
         if (hotspot.isRunning || direct.isActive) return null
@@ -647,7 +712,17 @@ class TransferSessionManager(
                 _state.update { it.copy(phase = SessionPhase.CONNECTING, statusMessage = "Joining ${qr.ssid}…", networkName = qr.ssid) }
                 if (joinDirect(qr)) null else {
                     status("Joining ${qr.ssid} as Wi-Fi…")
-                    joiner.join(qr)
+                    if (qr.band5 && !(qr.viaP2p && direct.canJoin)) {
+                        // Not tried over Wi-Fi Direct (Android 8/9): same 7 s 5 GHz limit, then ask for 2.4 GHz.
+                        try {
+                            joiner.join(qr, timeoutMs = BAND5_JOIN_MS)
+                        } catch (e: com.dextral.fileshare.transfer.net.WifiJoinException) {
+                            requestBandFallback()
+                            joiner.join(qr)
+                        }
+                    } else {
+                        joiner.join(qr)
+                    }
                 }
             } else {
                 _state.update { it.copy(phase = SessionPhase.CONNECTING, statusMessage = "Connecting to ${qr.senderName.ifEmpty { "sender" }}…") }
@@ -744,7 +819,16 @@ class TransferSessionManager(
     private suspend fun joinDirect(qr: QrPayload): Boolean {
         if (!qr.viaP2p || qr.password.isNullOrEmpty() || !direct.canJoin) return false
         return try {
-            direct.join(qr.ssid!!, qr.password)
+            if (qr.band5) {
+                try {
+                    direct.join(qr.ssid!!, qr.password, timeoutMs = BAND5_JOIN_MS, anyBand = true)
+                } catch (e: com.dextral.fileshare.transfer.net.WifiJoinException) {
+                    requestBandFallback()
+                    direct.join(qr.ssid!!, qr.password, timeoutMs = 25_000, anyBand = true)
+                }
+            } else {
+                direct.join(qr.ssid!!, qr.password)
+            }
             true
         } catch (e: CancellationException) {
             throw e
@@ -753,6 +837,13 @@ class TransferSessionManager(
             direct.stop()
             false
         }
+    }
+
+    /** 5 GHz join stalled: ask the sender (via our service advert) to recreate its group on 2.4 GHz. */
+    private suspend fun requestBandFallback() {
+        ConnectLog.mark("5 GHz join not done in ${BAND5_JOIN_MS}ms: asking sender for 2.4 GHz")
+        status("Switching to 2.4 GHz…")
+        direct.advertiseReceiver(fallback = true)
     }
 
     private suspend fun retrying(block: suspend () -> Unit) {
@@ -832,6 +923,8 @@ class TransferSessionManager(
         server?.let { s -> runCatching { s.stop() } }
         server = null
         endpoint = null
+        bandFallbackJob?.cancel()
+        bandFallbackJob = null
         hotspot.stop()
         joiner.leave()
         direct.stop()
@@ -862,5 +955,6 @@ class TransferSessionManager(
         /** "http://192.168.1.5:8080" (no path, no token; ":80" omitted). */
         fun shortUrl(host: String, port: Int) = if (port == 80) "http://$host" else "http://$host:$port"
         private fun itemId(i: Int) = "f$i"
+        private const val BAND5_JOIN_MS = 7_000L
     }
 }

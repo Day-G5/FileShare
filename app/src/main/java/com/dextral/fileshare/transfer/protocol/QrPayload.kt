@@ -31,6 +31,8 @@ data class QrPayload(
     val senderName: String = "",
     /** The SSID is the sender's Wi-Fi Direct group: Android 10+ receivers join via WifiP2pManager. */
     val viaP2p: Boolean = false,
+    /** The group runs on 5 GHz (both phones said they can); the sender drops to 2.4 GHz if the join stalls. */
+    val band5: Boolean = false,
 ) {
     val needsWifiJoin: Boolean get() = security != WifiSecurity.NONE && !ssid.isNullOrEmpty()
 
@@ -46,6 +48,7 @@ data class QrPayload(
             add("t" to token)
             if (senderName.isNotEmpty()) add("n" to senderName)
             if (viaP2p) add("m" to "p2p")
+            if (band5) add("b" to "5")
         }
         return SCHEME_PREFIX + params.joinToString("&") { (k, v) -> "$k=${enc(v)}" }
     }
@@ -76,6 +79,7 @@ data class QrPayload(
                 token = token,
                 senderName = params["n"].orEmpty(),
                 viaP2p = params["m"] == "p2p",
+                band5 = params["b"] == "5",
             )
         }
 

@@ -44,6 +44,8 @@ class QrPayloadTest {
         val p = QrPayload("DIRECT-FS-ab12", "secretpass", WifiSecurity.WPA2, listOf("192.168.49.1"), 8765, "tok", viaP2p = true)
         val d = QrPayload.decode(p.encode())!!
         assertEquals(true, d.viaP2p)
+        assertFalse(d.band5)
+        assertEquals(true, QrPayload.decode(p.copy(band5 = true).encode())!!.band5)
         assertEquals("DIRECT-FS-ab12", d.ssid)
         assertEquals(true, d.needsWifiJoin)
     }

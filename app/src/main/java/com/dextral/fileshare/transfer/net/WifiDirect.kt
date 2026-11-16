@@ -58,7 +58,7 @@ class WifiDirect(context: Context) {
      * Android 8/9: the system picks name, passphrase and band (usually 2.4 GHz); both args are ignored.
      */
     @SuppressLint("MissingPermission")
-    suspend fun createGroup(networkName: String? = null, passphrase: String? = null, timeoutMs: Long = 20_000): P2pGroupInfo {
+    suspend fun createGroup(networkName: String? = null, passphrase: String? = null, band5: Boolean = false, timeoutMs: Long = 20_000): P2pGroupInfo {
         val m = manager ?: throw HotspotException("Wi-Fi Direct unavailable")
         removeQuietly()
         val fixed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -68,10 +68,10 @@ class WifiDirect(context: Context) {
             val config = WifiP2pConfig.Builder()
                 .setNetworkName(name)
                 .setPassphrase(passphrase ?: PinGate.generatePin(8))
-                .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+                .setGroupOperatingBand(if (band5) WifiP2pConfig.GROUP_OWNER_BAND_5GHZ else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
                 .enablePersistentMode(false)
                 .build()
-            ConnectLog.mark("p2p createGroup requested (2.4 GHz) name=$name")
+            ConnectLog.mark("p2p createGroup requested (${if (band5) "5" else "2.4"} GHz) name=$name")
             action { m.createGroup(ch(), config, it) }
         } else {
             ConnectLog.mark("p2p createGroup requested (legacy, system picks name/band)")
@@ -115,16 +115,16 @@ class WifiDirect(context: Context) {
      * timeout so the caller can fall back to a plain Wi-Fi join.
      */
     @SuppressLint("MissingPermission")
-    suspend fun join(ssid: String, passphrase: String, timeoutMs: Long = 30_000): String {
+    suspend fun join(ssid: String, passphrase: String, timeoutMs: Long = 30_000, anyBand: Boolean = false): String {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
         val m = manager ?: throw WifiJoinException("Wi-Fi Direct unavailable")
         removeQuietly()
         val config = WifiP2pConfig.Builder()
             .setNetworkName(ssid)
             .setPassphrase(passphrase)
-            .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
+            .setGroupOperatingBand(if (anyBand) WifiP2pConfig.GROUP_OWNER_BAND_AUTO else WifiP2pConfig.GROUP_OWNER_BAND_2GHZ)
             .build()
-        ConnectLog.mark("p2p connect requested")
+        ConnectLog.mark("p2p connect requested (${if (anyBand) "any band" else "2.4 GHz"}, ${timeoutMs}ms)")
         val err = action { m.connect(ch(), config, it) }
         if (err != null) throw WifiJoinException("Wi-Fi Direct connect failed (${reason(err)})")
         isActive = true
@@ -148,6 +148,69 @@ class WifiDirect(context: Context) {
         }
         ConnectLog.mark("p2p: no own address seen yet, trying anyway")
         return owner
+    }
+
+    // ---- Band negotiation over Wi-Fi Direct service discovery (DNS-SD), no group needed ----
+
+    /** This phone can run a 5 GHz Wi-Fi Direct group or link. */
+    val supports5Ghz: Boolean get() = runCatching { wifi?.is5GHzBandSupported == true }.getOrDefault(false)
+
+    /**
+     * Receiver (Receive screen open): advertises `_fileshare._tcp` with TXT `5g` (can do 5 GHz) and
+     * `fb` (asks the sender to drop to 2.4 GHz), and stays discoverable. Calling again replaces the TXT.
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun advertiseReceiver(fallback: Boolean = false) {
+        val m = manager ?: return
+        if (!canHost) return
+        val txt = mapOf("v" to "1", "5g" to if (supports5Ghz) "1" else "0", "fb" to if (fallback) "1" else "0")
+        val info = android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo.newInstance("FileShare", SERVICE_TYPE, txt)
+        action { m.clearLocalServices(ch(), it) }
+        val err = action { m.addLocalService(ch(), info, it) }
+        action { m.discoverPeers(ch(), it) } // keeps us in listen mode so senders can find the service
+        advertising = err == null
+        ConnectLog.mark("receiver advert ${if (err == null) "on" else "failed (${reason(err)})"} 5g=${txt["5g"]} fb=${txt["fb"]}")
+    }
+
+    @Volatile
+    private var advertising = false
+
+    fun stopAdvertising() {
+        if (!advertising) return
+        advertising = false
+        val c = channel ?: return
+        runCatching { manager?.clearLocalServices(c, null) }
+        runCatching { manager?.stopPeerDiscovery(c, null) }
+    }
+
+    /**
+     * Sender: one service-discovery round. Returns the TXT records of FileShare receivers that
+     * answered within [timeoutMs] (stops early, [settleMs] after the first answer).
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun findReceivers(timeoutMs: Long = 3_000, settleMs: Long = 500): List<Map<String, String>> {
+        val m = manager ?: return emptyList()
+        val found = java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+        var firstAt = 0L
+        m.setDnsSdResponseListeners(ch(), { _, _, _ -> }) { domain, txt, device ->
+            if (domain.contains(SERVICE_TYPE)) {
+                found[device.deviceAddress] = txt.orEmpty()
+                if (firstAt == 0L) firstAt = System.currentTimeMillis()
+            }
+        }
+        action { m.clearServiceRequests(ch(), it) }
+        action { m.addServiceRequest(ch(), android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest.newInstance(), it) }
+        val err = action { m.discoverServices(ch(), it) }
+        if (err != null) {
+            ConnectLog.mark("service discovery failed (${reason(err)})")
+            return emptyList()
+        }
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            if (firstAt != 0L && System.currentTimeMillis() - firstAt >= settleMs) break
+            delay(100)
+        }
+        return found.values.toList()
     }
 
     /** Frequency of the group we're in (Android 10+), 0 if unknown. */
@@ -215,5 +278,6 @@ class WifiDirect(context: Context) {
     companion object {
         const val DEFAULT_OWNER_ADDRESS = "192.168.49.1"
         const val NAME_PREFIX = "DIRECT-"
+        const val SERVICE_TYPE = "_fileshare._tcp"
     }
 }

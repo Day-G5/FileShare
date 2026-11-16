@@ -44,17 +44,19 @@ Since 6b49dfa an Android 9 sender still uses LOHS and an Android 9 receiver uses
 - [x] **Show and measure:** the transfer screen shows "Fast 5 GHz link" or "2.4 GHz link" when the band is known
   (a Wi-Fi Direct group on Android 10+, or the receiver's Wi-Fi connection). `FSConnect` logs the average
   `MB/s` and band at the end of each session, timed from the first manifest so connect time is left out.
-- [ ] **Negotiate the band:** this depends on phase 2 (Nearby). With the QR or code flow, the sender creates the
-  group *before* it knows anything about the receiver, so it can't decide on a 5 GHz group alone. Plan:
-  - Both sides advertise `5g=1` in the DNS-SD TXT record (`WifiManager.is5GHzBandSupported()`, and
-    `WifiP2pManager` 5 GHz support where it can be detected).
-  - When both say yes, a sender on API 29+ (re)creates the group with `GROUP_OWNER_BAND_5GHZ` before the
-    receiver connects.
-  - Otherwise use 2.4 GHz.
-  - A QR-only alternative is an "upgrade" step: the receiver reports `5g=1` in its first request, then both
-    sides move to a new 5 GHz group. That costs a second join, which is risky on weak phones, so it is not planned.
-- [ ] **Automatic fallback:** if the 5 GHz join doesn't finish within about 15 s, the sender recreates the group
-  on 2.4 GHz and the receiver retries.
+- [x] **Negotiate the band:** done without waiting for the full Nearby list.
+  - While the Receive screen is open, the receiver advertises a Wi-Fi Direct DNS-SD service
+    `_fileshare._tcp` with TXT `5g=0/1`.
+  - A sender on Android 10+ with 5 GHz runs one service discovery, up to 3 s, ending 0.5 s after the first
+    answer. It creates a 5 GHz group only if every receiver that answered has `5g=1`. No answer means 2.4 GHz.
+  - The QR code carries `b=5`.
+- [x] **Automatic fallback in 7 s:** if the receiver's 5 GHz join isn't done in 7 s, it sets TXT `fb=1`.
+  The sender, which keeps discovering while it waits, recreates the group on 2.4 GHz with the same name and
+  password, so the QR and code already shown stay valid. The receiver then retries on any band for 25 s.
+  The 5 GHz group is also dropped for 2.4 GHz if it can't be created at all.
+  - Limit: some chips can't run service discovery while they are group owner. Then the switch never comes,
+    and the receiver (which said it can do 5 GHz) keeps trying 5 GHz, then joins as plain Wi-Fi.
+  - The receiver must open Receive before the sender starts, or the sender picks 2.4 GHz.
 - Android 8/9 senders: the system picks the band. The receiver already handles either.
 
 ## 1. [x] Share to PC: persistent network name and password
