@@ -330,6 +330,13 @@ private fun ConnectInfo(state: SessionState) {
             Spacer(Modifier.height(16.dp))
             QrImage(it)
         }
+        // Tablets/phones can join the hotspot straight from their camera; PCs use the name/password + PIN.
+        if (state.usingHotspot && !state.networkName.isNullOrBlank()) {
+            Spacer(Modifier.height(16.dp))
+            Text(stringResource(R.string.pc_join_wifi_qr), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(8.dp))
+            QrImage(com.dextral.fileshare.transfer.protocol.QrPayload.wifiJoinQr(state.networkName, state.networkPassword))
+        }
         state.statusMessage?.let {
             Spacer(Modifier.height(12.dp))
             Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)

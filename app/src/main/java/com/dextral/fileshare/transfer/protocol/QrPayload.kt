@@ -86,6 +86,12 @@ data class QrPayload(
             s
         }
 
+        /** Standard "Join Wi-Fi" QR that phone cameras understand: `WIFI:T:WPA;S:<ssid>;P:<pass>;;`. */
+        fun wifiJoinQr(ssid: String, password: String?): String {
+            fun esc(v: String) = buildString { v.forEach { c -> if (c in "\\;,:\"") append('\\'); append(c) } }
+            return if (password.isNullOrEmpty()) "WIFI:T:nopass;S:${esc(ssid)};;" else "WIFI:T:WPA;S:${esc(ssid)};P:${esc(password)};;"
+        }
+
         fun isIpv4(s: String): Boolean {
             val parts = s.split('.')
             return parts.size == 4 && parts.all { p ->

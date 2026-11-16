@@ -57,7 +57,9 @@ Done: on Android 10+, "Create hotspot" for PC is the Wi-Fi Direct group `DIRECT-
   P2P peers (only legacy clients) and that it stays on 2.4 GHz.
 - Keep LOHS as the fallback when the group can't be created. Credentials are then random again: say so in the UI.
 
-## 2. QR options on the PC connect screen
+## 2. [x] QR options on the PC connect screen
+Done: in hotspot mode, a second "Join Wi-Fi" QR (`QrPayload.wifiJoinQr`) appears under the link QR; the PIN stays for PCs.
+
 - Add a "Join Wi-Fi" QR (`WIFI:T:WPA;S:<ssid>;P:<pass>;;`, escape `\ ; , : "`) for phones and tablets, next to
   the existing link QR.
 - Keep the PIN flow for PCs, since most can't scan.

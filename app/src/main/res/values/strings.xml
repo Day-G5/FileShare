@@ -171,4 +171,5 @@
     <string name="pc_hotspot_password_hint">8 or more characters. Stays the same, so your PC remembers the network.</string>
     <string name="pc_hotspot_random">On this phone (Android 9 or older) the network name and password change every time.</string>
     <string name="pc_network_fixed">This network and password stay the same. Save them on your PC and bookmark %1$s.</string>
+    <string name="pc_join_wifi_qr">Phone or tablet? Scan this to join the network, then scan the code above.</string>
 </resources>

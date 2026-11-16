@@ -33,6 +33,13 @@ class QrPayloadTest {
     }
 
     @Test
+    fun wifiJoinQrEscapes() {
+        assertEquals("WIFI:T:WPA;S:DIRECT-FS-FileShare;P:12345678;;", QrPayload.wifiJoinQr("DIRECT-FS-FileShare", "12345678"))
+        assertEquals("WIFI:T:WPA;S:a\\;b;P:p\\:w\\\\x;;", QrPayload.wifiJoinQr("a;b", "p:w\\x"))
+        assertEquals("WIFI:T:nopass;S:open;;", QrPayload.wifiJoinQr("open", null))
+    }
+
+    @Test
     fun wifiDirectFlagRoundTrips() {
         val p = QrPayload("DIRECT-FS-ab12", "secretpass", WifiSecurity.WPA2, listOf("192.168.49.1"), 8765, "tok", viaP2p = true)
         val d = QrPayload.decode(p.encode())!!
