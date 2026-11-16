@@ -154,6 +154,17 @@ class NetworkAddressesTest {
     }
 
     @Test
+    fun tetheringOnlyFromApInterfaces() {
+        val all = listOf(
+            IfaceAddress("wlan0", "192.168.1.23"),
+            IfaceAddress("p2p0", "192.168.49.1"),
+            IfaceAddress("swlan0", "192.168.43.1"),
+            IfaceAddress("rmnet0", "10.12.0.4"),
+        )
+        assertEquals(listOf("192.168.43.1"), NetworkAddresses.tetheringCandidates(all))
+    }
+
+    @Test
     fun lanPutsStationFirst() {
         val all = listOf(IfaceAddress("eth0", "10.0.0.9"), IfaceAddress("wlan0", "192.168.1.23"))
         assertEquals(listOf("192.168.1.23", "10.0.0.9"), NetworkAddresses.rankLanCandidates(all, "192.168.1.23"))

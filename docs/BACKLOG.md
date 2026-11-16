@@ -64,7 +64,9 @@ Done: in hotspot mode, a second "Join Wi-Fi" QR (`QrPayload.wifiJoinQr`) appears
   the existing link QR.
 - Keep the PIN flow for PCs, since most can't scan.
 
-## 3. Collisions with the phone's own hotspot / tethering
+## 3. [x] Collisions with the phone's own hotspot / tethering
+Done: if the phone's own hotspot is on (an `ap*`/`swlan*`/`softap*` address), FileShare serves on it instead of starting another, also after a LOHS failure, and shows a note. Wi-Fi Direct is tried before LOHS. The Wi-Fi/hotspot choice is remembered. Not done: an explicit "use my hotspot?" prompt; it switches automatically and says so.
+
 - If the regular hotspot (tethering) is already on, offer to serve on the tethering interface IP
   (`ap*`/`swlan*`/`wlan1`, see `NetworkAddresses.rankHotspotCandidates`) instead of starting another hotspot.
 - Prefer modes that coexist with Wi-Fi: Wi-Fi Direct first (already the order for phone-to-phone), LOHS last.

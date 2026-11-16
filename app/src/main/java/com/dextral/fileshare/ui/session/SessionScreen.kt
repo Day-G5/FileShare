@@ -138,9 +138,10 @@ fun SessionScreen(kind: SessionKind, container: AppContainer, picker: PickerView
                 ) {
                     val wifi = remember { sm.currentWifi() }
                     var started by remember { mutableStateOf(false) }
-                    var useWifi by remember { mutableStateOf(true) }
+                    var useWifi by remember { mutableStateOf(sm.networkPrefs.lastMode != NetworkMode.HOTSPOT) }
                     fun begin(mode: NetworkMode?) {
                         started = true
+                        if (mode != null) sm.networkPrefs.lastMode = mode
                         if (kind == SessionKind.SEND) sm.startSend(picker.pendingSources, mode) else sm.startPcShare(picker.pendingSources, mode)
                     }
                     if (!wifi.connected) {

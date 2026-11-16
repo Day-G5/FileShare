@@ -115,9 +115,10 @@ fun PcShareScreen(container: AppContainer, picker: PickerViewModel, onExit: () -
     ) {
         val wifi = remember { sm.currentWifi() }
         var started by remember { mutableStateOf(false) }
-        var useWifi by remember { mutableStateOf(true) }
+        var useWifi by remember { mutableStateOf(sm.networkPrefs.lastMode != NetworkMode.HOTSPOT) }
         fun begin(mode: NetworkMode?) {
             started = true
+            if (mode != null) sm.networkPrefs.lastMode = mode
             sm.startPcShare(emptyList(), mode)
         }
         if (!wifi.connected) LaunchedEffect(Unit) { if (sm.state.value.phase == SessionPhase.IDLE) begin(null) }

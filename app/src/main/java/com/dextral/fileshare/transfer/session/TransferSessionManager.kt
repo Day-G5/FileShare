@@ -442,6 +442,9 @@ class TransferSessionManager(
                     if (firstError == null) firstError = "Couldn't get this phone's Wi-Fi address"
                 }
                 NetworkMode.HOTSPOT -> {
+                    // The phone's own hotspot is already on: serve on it instead of starting another one
+                    // (a second hotspot usually fails or knocks the first one off).
+                    tetheringChoice(role)?.let { return it }
                     status("Creating connection…")
                     // A 2.4 GHz Wi-Fi Direct group first (fast, joinable by low-end phones; PCs join it as plain
                     // Wi-Fi), the local-only hotspot as fallback. PC share keeps one remembered name/password
@@ -472,12 +475,26 @@ class TransferSessionManager(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        // e.g. ERROR_INCOMPATIBLE_MODE because tethering came up meanwhile.
+                        tetheringChoice(role)?.let { return it }
                         if (firstError == null) firstError = e.message ?: "Hotspot unavailable"
                     }
                 }
             }
         }
         throw IllegalStateException("${firstError ?: "No network available"}. Connect to a Wi-Fi network or allow the hotspot and try again.")
+    }
+
+    private fun tetheringChoice(role: SessionRole): NetChoice? {
+        if (hotspot.isRunning || direct.isActive) return null
+        val hosts = NetworkAddresses.tetheringCandidates(NetworkAddresses.listIpv4())
+        if (hosts.isEmpty()) return null
+        ConnectLog.mark("tethering is on: serving on ${hosts.joinToString()}")
+        val who = if (role == SessionRole.PC_SHARE) "computer" else "other phone"
+        return NetChoice(
+            null, hosts, "this phone's hotspot",
+            "Your phone's hotspot is already on, so FileShare is using it. Connect the $who to this phone's hotspot.",
+        )
     }
 
     private fun wifiHint(role: SessionRole, name: String?): String {

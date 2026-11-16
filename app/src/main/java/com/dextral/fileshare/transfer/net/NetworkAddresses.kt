@@ -46,6 +46,16 @@ object NetworkAddresses {
             .distinct()
     }
 
+    /**
+     * Addresses of the phone's own regular hotspot (tethering) when it is on: `ap*`/`swlan*`/`softap*`
+     * interfaces. Call only when we haven't started a local-only hotspot ourselves.
+     */
+    fun tetheringCandidates(all: List<IfaceAddress>): List<String> = all
+        .filter { a -> listOf("ap", "swlan", "softap").any { a.iface.startsWith(it) } }
+        .filter { isPrivate(it.address) }
+        .map { it.address }
+        .distinct()
+
     /** Orders candidates when sharing over an existing Wi-Fi/LAN. */
     fun rankLanCandidates(all: List<IfaceAddress>, stationAddress: String?): List<String> {
         val rest = all
