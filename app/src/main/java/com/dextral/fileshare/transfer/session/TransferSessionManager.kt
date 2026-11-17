@@ -116,6 +116,15 @@ class TransferSessionManager(
     fun startPcShare(sources: List<ShareSource>, mode: NetworkMode? = null) = startServing(SessionRole.PC_SHARE, sources, mode)
 
     /**
+     * "Share this app": serves a public page with FileShare's APK at http://<ip>:8080/app (no token,
+     * no PIN) so any phone's camera or browser can open it. Same network choice as Share to PC.
+     */
+    fun startAppShare(mode: NetworkMode? = null) = startServing(SessionRole.APP_SHARE, emptyList(), mode)
+
+    /** FileShare's own install is split APKs (Play): it can't be shared as one installable APK. */
+    fun selfIsSplit(): Boolean = com.dextral.fileshare.transfer.apps.AppPackager.selfIsSplit(appContext)
+
+    /**
      * PC share: offer more files to the connected browser without leaving the picker.
      * Items appear in [state] immediately (QUEUED while hashing) and on the PC page on its next poll.
      * Returns false if no PC share is running.
@@ -324,8 +333,9 @@ class TransferSessionManager(
             // Full token travels only inside QR codes; browsers that type the short URL use the PIN.
             val token = Tokens.generate(24)
             // Phone-to-phone also gets a code: a receiver that can't scan the QR types it instead.
-            val pin = PinGate.generatePin()
+            val pin = if (role == SessionRole.APP_SHARE) null else PinGate.generatePin()
             val srv = TransferServer(
+                publicAppOnly = role == SessionRole.APP_SHARE,
                 pin = pin,
                 token = token,
                 senderName = deviceName,
@@ -373,7 +383,11 @@ class TransferSessionManager(
             if (!it.phase.isActive) return@update it
             it.copy(
                 phase = phase ?: it.phase,
-                qrContent = if (ep.role == SessionRole.PC_SHARE) pcQr else qr.encode(),
+                qrContent = when (ep.role) {
+                    SessionRole.PC_SHARE -> pcQr
+                    SessionRole.APP_SHARE -> "$pcUrl${Protocol.PATH_APP_PAGE}"
+                    else -> qr.encode()
+                },
                 pcUrl = pcUrl,
                 pin = ep.pin,
                 networkName = net.info?.ssid ?: net.lanName,
@@ -470,7 +484,7 @@ class TransferSessionManager(
                     if (direct.canHost) {
                         try {
                             val pc = role == SessionRole.PC_SHARE
-                            var band5 = !pc && wantFiveGhz()
+                            var band5 = role == SessionRole.SEND && wantFiveGhz()
                             val g = if (pc) {
                                 direct.createGroup(networkPrefs.pcNetworkName, networkPrefs.pcPassword)
                             } else if (band5) {
@@ -585,6 +599,11 @@ class TransferSessionManager(
     }.getOrNull()
 
     private fun serverListener(role: SessionRole) = object : ServerListener {
+        override fun onSelfAppDownload(remote: String) {
+            ConnectLog.mark("app download started by $remote")
+            _state.update { it.copy(appDownloads = it.appDownloads + 1, peerConnected = true) }
+        }
+
         override fun onManifestRequested(remote: String) {
             if (!_state.value.peerConnected) {
                 ConnectLog.mark("first manifest request from $remote")

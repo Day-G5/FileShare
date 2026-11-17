@@ -145,6 +145,7 @@ class TransferService : LifecycleService() {
             SessionRole.SEND -> getString(R.string.notif_sending)
             SessionRole.RECEIVE -> getString(R.string.notif_receiving)
             SessionRole.PC_SHARE -> getString(R.string.notif_pc_share)
+            SessionRole.APP_SHARE -> getString(R.string.notif_app_share)
             null -> getString(R.string.app_name)
         }
         val text = when (s.phase) {

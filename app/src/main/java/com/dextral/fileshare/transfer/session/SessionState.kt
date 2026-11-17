@@ -1,7 +1,7 @@
 package com.dextral.fileshare.transfer.session
 
 /** What this device is doing in the current session. */
-enum class SessionRole { SEND, RECEIVE, PC_SHARE }
+enum class SessionRole { SEND, RECEIVE, PC_SHARE, APP_SHARE }
 
 enum class SessionPhase {
     IDLE,
@@ -55,6 +55,8 @@ data class SessionState(
     val networkName: String? = null,
     val networkPassword: String? = null,
     val usingHotspot: Boolean = false,
+    /** APP_SHARE: how many downloads of FileShare's APK have started. */
+    val appDownloads: Int = 0,
     /** Wi-Fi frequency of the link to the peer in MHz (0 = unknown), for the "5 GHz" / "2.4 GHz" hint. */
     val bandMhz: Int = 0,
     /** PC share: the remembered Wi-Fi Direct name/password (Android 10+); the PC can save the network. */

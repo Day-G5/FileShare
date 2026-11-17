@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <external-path name="downloads" path="Download/FileShare/" />
+    <!-- "Share this app" via Bluetooth / Nearby Share: a temporary copy of our APK. -->
+    <cache-path name="share" path="share/" />
 </paths>

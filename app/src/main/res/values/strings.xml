@@ -175,4 +175,24 @@
     <string name="band_5ghz">Fast 5 GHz link</string>
     <string name="band_24ghz">2.4 GHz link</string>
     <string name="share_connect_log">Share connection log</string>
+    <!-- Share this app (own flow) -->
+    <string name="notif_app_share">Sharing FileShare</string>
+    <string name="appshare_intro">Give FileShare to a phone that doesn’t have it. That phone only needs its camera or browser.</string>
+    <string name="appshare_start">Start sharing the app</string>
+    <string name="appshare_other_ways">No camera or Wi-Fi? Other ways</string>
+    <string name="appshare_bluetooth">Send via Bluetooth</string>
+    <string name="appshare_bluetooth_note">Bluetooth is slow: about %2$d min for %1$s MB. The file arrives as FileShare.apk.zip. Rename it to FileShare.apk on the other phone, then tap it.</string>
+    <string name="appshare_bluetooth_rename">On the other phone: rename FileShare.apk.zip to FileShare.apk, then tap it to install.</string>
+    <string name="appshare_nearby">Nearby Share / other apps</string>
+    <string name="appshare_step1">Step 1: On the other phone, join this Wi-Fi</string>
+    <string name="appshare_step2">Step 2: Open this link</string>
+    <string name="appshare_step_wifi">Make sure the other phone is on %1$s, then open this link</string>
+    <string name="appshare_same_wifi">the same Wi-Fi</string>
+    <string name="appshare_network">Network</string>
+    <string name="appshare_password">Password</string>
+    <string name="appshare_or_type">Or type this in the browser:</string>
+    <string name="appshare_mobile_data_hint">Page won’t open? Turn off mobile data on the other phone (it may be using that instead of this Wi-Fi), and tap “Stay connected” if it says the Wi-Fi has no internet.</string>
+    <string name="appshare_downloads">Downloads started: %1$d</string>
+    <string name="appshare_try_again">Try again</string>
+    <string name="appshare_split">This copy of FileShare was installed as several pieces (Play Store), so it can’t be shared as one file. Ask the other person to get FileShare from the Play Store.</string>
 </resources>

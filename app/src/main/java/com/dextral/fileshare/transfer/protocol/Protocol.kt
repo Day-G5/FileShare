@@ -30,6 +30,8 @@ object Protocol {
     const val PATH_ICON = "/api/icon/"
     /** This app (FileShare) itself, for installing it on another phone from a browser. */
     const val PATH_SELF_APP = "/app/download"
+    /** Public "Get FileShare" page in "Share this app" mode. */
+    const val PATH_APP_PAGE = "/app"
     const val DEFAULT_PORT = 8080
     const val PATH_LOGIN = "/api/login"
     const val SESSION_COOKIE = "fs_session"

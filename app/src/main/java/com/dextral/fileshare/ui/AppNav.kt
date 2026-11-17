@@ -43,7 +43,13 @@ fun AppNav(container: AppContainer) {
     }
 
     fun resume() {
-        nav.navigate(if (sm.state.value.role == SessionRole.PC_SHARE) "pc" else "session")
+        nav.navigate(
+            when (sm.state.value.role) {
+                SessionRole.PC_SHARE -> "pc"
+                SessionRole.APP_SHARE -> "shareapp"
+                else -> "session"
+            }
+        )
     }
 
     // If a session is already active, any entry point returns to it instead of starting another.
@@ -71,15 +77,8 @@ fun AppNav(container: AppContainer) {
                 onPcShare = { start("pc") },
                 onHistory = { nav.navigate("history") },
                 onResume = ::resume,
-                // Send FileShare itself (phone-to-phone QR flow) without going through the picker.
-                onShareSelf = {
-                    if (sm.state.value.phase.isActive) resume() else homeScope.launch {
-                        sm.reset()
-                        picker.clear()
-                        picker.pendingSources = listOf(com.dextral.fileshare.transfer.apps.AppPackager.self(ctx))
-                        nav.navigate("send")
-                    }
-                },
+                // Its own flow: a plain http:// link (no app, PIN or custom QR needed on the other phone), or Bluetooth.
+                onShareSelf = { start("shareapp") },
             )
         }
         composable("picker/send") {
@@ -99,6 +98,7 @@ fun AppNav(container: AppContainer) {
         composable("pc") { PcShareScreen(container, picker, ::home) }
         composable("receive") { SessionScreen(SessionKind.RECEIVE, container, picker, ::home) }
         composable("session") { SessionScreen(SessionKind.RESUME, container, picker, ::home) }
+        composable("shareapp") { com.dextral.fileshare.ui.appshare.AppShareScreen(container, ::home) }
         composable("history") { HistoryScreen(container) { nav.popBackStack() } }
     }
 }

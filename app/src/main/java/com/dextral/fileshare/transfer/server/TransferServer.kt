@@ -27,6 +27,9 @@ fun interface UploadHandler {
 interface ServerListener {
     fun onManifestRequested(remote: String) {}
 
+    /** "Share this app": someone started downloading FileShare's APK from the public page. */
+    fun onSelfAppDownload(remote: String) {}
+
     /** [position] is the absolute offset in the file that has been handed to the socket. */
     fun onBytesServed(id: String, position: Long, size: Long) {}
 
@@ -58,6 +61,11 @@ class TransferServer(
     pin: String? = null,
     /** This app's own package, served at [Protocol.PATH_SELF_APP] to bootstrap another phone. */
     private val selfApp: (() -> ShareSource?)? = null,
+    /**
+     * "Share this app" mode: serve ONLY a public page at `/` and `/app` plus the single APK at
+     * [Protocol.PATH_SELF_APP], with no token or PIN, so any phone camera's plain http:// link works.
+     */
+    private val publicAppOnly: Boolean = false,
 ) {
     private val itemsById = ConcurrentHashMap<String, ServedItem>().apply { items.forEach { put(it.id, it) } }
     private val ordered = java.util.concurrent.CopyOnWriteArrayList(items)
@@ -218,6 +226,7 @@ class TransferServer(
     private fun route(session: NanoHTTPD.IHTTPSession): NanoHTTPD.Response {
         val uri = session.uri ?: "/"
         val method = session.method
+        if (publicAppOnly) return servePublicApp(session, uri)
         val isPage = method == NanoHTTPD.Method.GET && (uri == Protocol.PATH_ROOT || uri == "/index.html")
         // The page itself holds no data, so it's public when PIN login is on; it asks for the PIN.
         if (isPage && pinGate != null) {
@@ -259,6 +268,26 @@ class TransferServer(
                 text(NanoHTTPD.Response.Status.OK, "ok")
             }
             method == NanoHTTPD.Method.POST && uri == Protocol.PATH_UPLOAD -> serveUpload(session)
+            else -> text(NanoHTTPD.Response.Status.NOT_FOUND, "Not found")
+        }
+    }
+
+    private fun servePublicApp(session: NanoHTTPD.IHTTPSession, uri: String): NanoHTTPD.Response {
+        val get = session.method == NanoHTTPD.Method.GET || session.method == NanoHTTPD.Method.HEAD
+        val self = selfItem()?.takeIf { it.source.name.endsWith(".apk", ignoreCase = true) }
+        return when {
+            get && (uri == Protocol.PATH_ROOT || uri == Protocol.PATH_APP_PAGE || uri == Protocol.PATH_APP_PAGE + "/") ->
+                NanoHTTPD.newFixedLengthResponse(NanoHTTPD.Response.Status.OK, "text/html; charset=utf-8", AppPage.html(self?.source?.size ?: -1))
+                    .noCache()
+            get && uri == Protocol.PATH_SELF_APP -> {
+                if (self == null) return text(NanoHTTPD.Response.Status.NOT_FOUND, "Not available")
+                if (session.method == NanoHTTPD.Method.GET && session.headers["range"] == null) {
+                    listener.onSelfAppDownload(session.remoteIpAddress.orEmpty())
+                }
+                serveItem(self, session, track = false).also {
+                    it.addHeader("Content-Disposition", "attachment; filename=\"FileShare.apk\"")
+                }
+            }
             else -> text(NanoHTTPD.Response.Status.NOT_FOUND, "Not found")
         }
     }
@@ -333,7 +362,7 @@ class TransferServer(
         if (status == NanoHTTPD.Response.Status.PARTIAL_CONTENT) {
             response.addHeader("Content-Range", RangeSpec.contentRange(start, start + length - 1, size))
         }
-        if (session.parameters["dl"] != null || !track) {
+        if ((session.parameters["dl"] != null || !track) && !publicAppOnly) {
             val enc = URLEncoder.encode(item.source.name, "UTF-8").replace("+", "%20")
             response.addHeader("Content-Disposition", "attachment; filename*=UTF-8''$enc")
         }

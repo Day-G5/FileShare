@@ -97,8 +97,15 @@ license-tester account on an internal testing track.
 - Apps are sent as one file each: `<App>_<version>.apk`, or `<App>_<version>.apks` (uncompressed zip of base + splits
   + `meta.sai_v2.json` + `icon.png`, SAI-compatible) built on the fly while sending.
 - "Get FileShare for Android" on the PC page serves FileShare's own APK. A Play install of FileShare is split, so
-  that link (and "Share this app") delivers an .apks, which only FileShare or a split installer can install;
-  for a single universal APK, share a sideloaded/universal build (e.g. `bundletool build-apks --mode=universal`).
+  that link delivers an .apks, which only FileShare or a split installer can install.
+- "Share this app" is its own flow: a public page at `http://<ip>:8080/app` (no token, no PIN; it serves only
+  FileShare's APK) over the current Wi-Fi or a hotspot. In hotspot mode the screen shows step 1 (a `WIFI:` QR plus
+  the name and password in large text) and step 2 (the link QR plus the short URL). Bluetooth sends
+  `FileShare.apk.zip`, which the receiver renames back to `.apk`; Nearby Share and other apps get `FileShare.apk`.
+  It always shares **one installable APK**. On a split (Play) install the screen says it can't, so the **Play
+  release needs a universal APK path** before this works there: for example, ship a universal APK built from the
+  AAB (`bundletool build-apks --mode=universal`) as an asset or download, or keep self-share for sideloaded builds.
+  Not solved yet.
 - No `MANAGE_EXTERNAL_STORAGE` or `QUERY_ALL_PACKAGES`. Other apps' documents
   (WhatsApp, Telegram, Download sub-folders) come from folders the user grants via the system folder picker.
 
